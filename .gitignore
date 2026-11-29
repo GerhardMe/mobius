@@ -1,0 +1,8 @@
+/build/
+/libmobius.a
+/mobius-check
+/.cache/
+*.o
+*.d
+result
+/out/

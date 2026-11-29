@@ -1,0 +1,14 @@
+#pragma once
+#include <string>
+
+// ---------------------------------------------------------------------------
+// runCheck — a scene run without a window (mobius-check scene.json out.png):
+// its bodies in one world, stepped for its duration; every half second each
+// body's middle (3D), speed and the world's worst strain printed; at its
+// moments everything drawn top down (x, z; coloured by height) into one PNG
+// (a column per moment). False if the scene does not load or the PNG cannot
+// be written. onGpu: the physics on the GPU (GpuPhysics; its time printed
+// at the end; profile: each program's too); false if there is no OpenGL 4.3.
+// ---------------------------------------------------------------------------
+bool runCheck(const std::string &scenePath, const std::string &surfacesDir, const std::string &pngPath,
+              bool onGpu = false, bool profile = false);

@@ -1,0 +1,36 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "map": [1600, 800],
+  "duration": 8,
+  "moments": [0, 1.5, 3, 4.5, 6, 8],
+  "objects": [
+    { "file": "ruin.svg", "place": [150, 650], "rotation": 0.0, "scale": 0.6 },
+    { "file": "ruin.svg", "place": [660, 140], "rotation": 1.2, "scale": 0.5 },
+    { "file": "test_triangle.svg", "place": [380, 240], "rotation": 0.4, "scale": 1.0 },
+    { "file": "ball.svg", "place": [300, 560], "rotation": 0.0, "scale": 1.5 },
+    { "file": "cow_shrine.svg", "place": [690, 690], "rotation": 0.0, "scale": 0.6 },
+    { "file": "ruin.svg", "place": [1320, 600], "rotation": 2.5, "scale": 0.6 },
+    { "file": "test_triangle.svg", "place": [1200, 230], "rotation": 1.0, "scale": 1.2 },
+    { "file": "ball.svg", "place": [1420, 300], "rotation": 0.0, "scale": 2.0 },
+    { "file": "cow_shrine.svg", "place": [950, 690], "rotation": 0.0, "scale": 0.6 }
+  ],
+  "bodies": [
+    { "name": "crate", "file": "crate.svg", "spacing": 4,
+      "place": [330, 300], "rotation": 0.3, "material": "rigid" },
+    { "name": "blob", "file": "blob.svg", "spacing": 4,
+      "place": [270, 500], "material": "soft" },
+    { "name": "plank", "file": "plank.svg", "spacing": 4,
+      "place": [500, 560], "rotation": 0.8, "material": "rigid" },
+    { "name": "at the crate", "shape": "lattice", "columns": 5, "rows": 5, "spacing": 4,
+      "place": [270, 302], "rotation": 0.0, "speed": 30, "material": "rigid" },
+    { "name": "chain", "shape": "chain", "count": 14, "spacing": 4,
+      "place": [150, 200], "rotation": 0.5, "speed": 20, "material": "soft" },
+    { "name": "over the hump", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "place": [310, 400], "rotation": 3.1416, "speed": 30, "material": "rigid" },
+    { "name": "into the throat", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "place": [460, 400], "rotation": 0.0, "speed": 25, "material": "softer" },
+    { "name": "bottom crate", "shape": "lattice", "columns": 6, "rows": 6, "spacing": 4,
+      "place": [1250, 420], "rotation": 1.0, "speed": 15, "material": "rigid" }
+  ]
+}

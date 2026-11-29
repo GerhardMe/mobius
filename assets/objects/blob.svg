@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A blob, radius 14, its centre at the origin: a physics body that gives
+  (physics_test.json marks it soft).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="-14 -14 28 28">
+  <circle cx="0" cy="0" r="14" fill="none" stroke="#c070c0" data-texture="mushroom_cap.json" />
+</svg>

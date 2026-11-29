@@ -1,0 +1,23 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "map": [1600, 800],
+  "duration": 8,
+  "moments": [0, 1.5, 3, 4.5, 6, 8],
+  "bodies": [
+    { "name": "into the throat", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "place": [460, 400], "rotation": 0.0, "speed": 30, "material": "brittle" },
+    { "name": "plank in", "file": "plank.svg", "spacing": 4,
+      "place": [420, 470], "rotation": -0.46, "speed": 30, "material": "brittle" },
+    { "name": "over the hump", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "place": [100, 400], "rotation": 0.0, "speed": 30, "material": "brittle" },
+    { "name": "crate over the hump", "file": "crate.svg", "spacing": 4,
+      "place": [110, 440], "rotation": 0.0, "speed": 30, "material": "brittle" },
+    { "name": "struck crate", "file": "crate.svg", "spacing": 4,
+      "place": [650, 700], "rotation": 0.0, "material": "brittle" },
+    { "name": "striker", "shape": "lattice", "columns": 5, "rows": 5, "spacing": 4,
+      "place": [560, 700], "rotation": 0.0, "speed": 60, "material": "rigid" },
+    { "name": "on the flat", "shape": "lattice", "columns": 6, "rows": 6, "spacing": 4,
+      "place": [200, 150], "rotation": 0.0, "speed": 20, "material": "brittle" }
+  ]
+}

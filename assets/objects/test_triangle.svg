@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A test triangle for curved space (docs/CURVED_SPACE.md): equilateral,
+  sides 60, its centre at the origin (model space), pointing along +x.
+  surface_test.json anchors it on a surface.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="-30 -30 60 60">
+  <polygon points="34.64,0 -17.32,30 -17.32,-30" fill="none" stroke="#c8a060" data-texture="rock.json" />
+</svg>

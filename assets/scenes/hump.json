@@ -1,0 +1,12 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "duration": 8,
+  "moments": [0, 1.5, 3, 4.5, 6, 8],
+  "bodies": [
+    { "name": "rigid over the hump", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "at": [311.3, 68.6, 375.1], "towards": [-1, 0, 0], "speed": 30, "material": "rigid" },
+    { "name": "softer into the throat", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "at": [459.4, 46.6, 400.0], "towards": [1, 0, 0], "speed": 25, "material": "softer" }
+  ]
+}

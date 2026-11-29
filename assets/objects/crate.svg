@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A crate, 24 × 24, its centre at the origin: a physics body to push about
+  (physics_test.json marks it rigid).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="-12 -12 24 24">
+  <rect x="-12" y="-12" width="24" height="24" fill="none" stroke="#b08850" data-texture="brick.json" />
+</svg>
