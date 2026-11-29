@@ -166,7 +166,19 @@ walls' search has two of 64, GLSL none), and what is atomic in WGSL is
 read atomically everywhere (a constraint's broken word, each joins'
 substep; the grid in the gather), where GLSL reads plainly.
 
+## 6. What the demo asked for — done (2026-11-29)
+
+The demo (github.com/GerhardMe/mobius-demo) found three gaps, filled here:
+the bodies drawn from the GPU's buffers on WebGPU too (the draw program in
+WGSL; its look in the spare room of the uniform slot); `meshBodies`, the
+same triangles made on the CPU; `ParticleWorld::setGpu`, a running world
+switched between the GPU and the CPU. Checked in the demo: CPU and GPU
+drawings differ in 6 of 439,000 pixels; GPU → CPU → GPU in one run;
+timelines unchanged.
+
 ## Later
+
+- Choosing the CPU or the GPU by the world's size: in the browser on the Intel UHD 620 the CPU steps break.json (291 particles) faster than the GPU.
 
 - A small C interface, for other languages.
 - Displaced and Saddle using Mobius instead of their own copies.

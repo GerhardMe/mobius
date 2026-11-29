@@ -309,6 +309,19 @@ int ParticleWorld::addSpring(const Spring &s)
 }
 
 // ---------------------------------------------------------------------------
+// setGpu — see the header.
+// ---------------------------------------------------------------------------
+void ParticleWorld::setGpu(Gpu *to)
+{
+    if (to == gpu)
+        return;
+    pull();
+    gpu = to;
+    looked = false;
+    pointsChanged = constraintsChanged = true;
+}
+
+// ---------------------------------------------------------------------------
 // step — see the header: equal steps of at most MAX_STEP (so the world
 // moves every frame), each `substeps` substeps.
 // ---------------------------------------------------------------------------

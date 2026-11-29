@@ -73,8 +73,9 @@ struct BodyDrawer
         std::vector<int> filled;
     };
     virtual ~BodyDrawer() = default;
-    // The triangles written: their buffer (an OpenGL buffer name) and how
-    // many vertices; false if it cannot (draw on the CPU).
+    // The triangles written: their buffer (an OpenGL buffer name; 0 on
+    // WebGPU: GpuPhysics::gpuDevice's buffer(BODY_VERTICES)) and how many
+    // vertices; false if it cannot (draw on the CPU: meshBodies).
     virtual bool drawBodies(const Look &look, unsigned &buffer, int &vertices) = 0;
 };
 

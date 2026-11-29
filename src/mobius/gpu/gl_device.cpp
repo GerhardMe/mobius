@@ -1967,7 +1967,7 @@ void GlDevice::collectTimes(double &ms, long &runs)
 // uniforms (set by name: drawn once a frame), its three passes.
 // ---------------------------------------------------------------------------
 bool GlDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int distanceCount, int filledCount,
-                    const size_t threads[3], unsigned &buffer)
+                    const size_t threads[3])
 {
     for (GpuBuffer b : {CELLS, PARTICLES, CONSTRAINTS, BODIES, BODY_VERTICES, NODE_SHARES, BODY_COLOURS,
                         DRAWN_JOINS, FILLED})
@@ -2011,7 +2011,6 @@ bool GlDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int dist
         gl.DispatchCompute(static_cast<GLuint>((threads[pass] + 127) / 128), 1, 1);
         gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
     }
-    buffer = buffers[BODY_VERTICES];
     return gl.GetError() == GL_NO_ERROR;
 }
 

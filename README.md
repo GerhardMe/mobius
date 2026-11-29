@@ -11,6 +11,8 @@ break. The same step runs on the CPU (threaded) or entirely on the GPU,
 the data kept there: OpenGL 4.3 compute shaders, or WebGPU (WGSL), which
 runs on the desktop and in the browser alike.
 
+**See it in the browser:** [mobius-demo](https://github.com/GerhardMe/mobius-demo).
+
 Pulled out of [Saddle](https://github.com/GerhardMe/saddle) (the sandbox and
 map maker built on it), which came out of the game Displaced.
 
@@ -127,7 +129,10 @@ back), and `world.lateReads = true`, so drawing reads the step before's
 snapshot rather than waiting for this one.
 
 `GpuPhysics` can also write the bodies' triangles into a vertex buffer for
-you to draw, with nothing read back (`BodyDrawer`; OpenGL only for now).
+you to draw, with nothing read back (`drawBodies`; on WebGPU the buffer is
+`WebGpuDevice::buffer(BODY_VERTICES)`). For a world stepped on the CPU,
+`meshBodies` makes the same triangles there. `world.setGpu(gpu or nullptr)`
+switches a running world between the GPU and the CPU.
 `tools/gpu_context.cpp` shows an OpenGL context made without a window,
 `tools/webgpu_context.cpp` a WebGPU device.
 

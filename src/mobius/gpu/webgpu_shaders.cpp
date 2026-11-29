@@ -22,6 +22,7 @@ namespace mobius
 //   in (CELL, AT, ...), not by #define.
 // - The counts' sum (scan) on 256 threads (WebGPU's least limit) where GLSL
 //   has 1024: each sums a quarter as many buckets more; the same sums.
+// - The bodies' drawing's look in the spare room of its uniform slot.
 // Every program is this library and its entry point; WebGpuDevice keeps
 // only what the entry point reaches (so a program declares only the
 // buffers it uses: WebGPU limits how many).
@@ -1463,6 +1464,247 @@ fn main(@builtin(global_invocation_id) gid: vec3u)
     if (k < uni.constraintCount) { lastTurns[k] = bitcast<f32>(constraintWords[k * CONSTRAINT_WORDS + LAST_WORD]); }
 }
 )";
+
+// The bodies drawn (BodyDrawer), a pass at a time (look.drawPass): the
+// GLSL's line for line (gl_device.cpp: what each pass does and why). The
+// look in the uniform slot (DrawLook: the uniforms, then the draw's).
+const std::string DRAW_MAIN = R"(
+struct DrawLook
+{
+    h: f32, stepTime: f32, friction: f32, restitution: f32, widest: f32,
+    count: i32, buckets: i32, colourCount: i32, bodyCount: i32, meetJoined: i32, meetList: i32, meetApart: i32,
+    apartCount: i32, firstBatch: i32, slotsAt: i32, rangesAt: i32, listAt: i32, restsAt: i32,
+    constraintCount: i32, springCount: i32, meetSelf: i32, patchCount: i32, moveAfter: i32, unused: i32,
+    drawPass: i32, distanceCount: i32, filledCount: i32, sampling: i32, dotCorners: i32, coreCorners: i32,
+    eyeX: f32, eyeY: f32, eyeZ: f32, rightX: f32, rightY: f32, rightZ: f32,
+    upX: f32, upY: f32, upZ: f32, backX: f32, backY: f32, backZ: f32,
+    bloodR: f32, bloodG: f32, bloodB: f32,
+    outlineShare: f32, outlinePixels: f32, calm: f32, focal: f32, nearZ: f32, lift: f32, linePixels: f32,
+    dotPixels: f32, bodyLift: f32, layerStep: f32, haloShade: f32, coreShare: f32, joinShare: f32,
+}
+@group(1) @binding(0) var<uniform> look: DrawLook;
+@group(0) @binding(4) var<storage, read> breakingWords: array<f32>; // per body: stretch, bend, energy
+@group(0) @binding(22) var<storage, read_write> vertices: array<vec4f>; // x, y, z, colour's bits
+@group(0) @binding(23) var<storage, read_write> nodeShares: array<atomic<u32>>;
+@group(0) @binding(24) var<storage, read> bodyColours: array<u32>; // per body: line, node, outline
+@group(0) @binding(25) var<storage, read> drawnJoins: array<i32>; // the distances
+@group(0) @binding(26) var<storage, read> filled: array<i32>; // the selected bodies' triangles
+const KIND_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, kind) / 4) + R"(;
+const A_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, a) / 4) + R"(;
+const REST_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, rest) / 4) + R"(;
+const LINK_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, link) / 4) + R"(;
+const DRAW_COMPRESSION: f32 = 3.0;
+fn eye() -> vec3f { return vec3f(look.eyeX, look.eyeY, look.eyeZ); }
+fn camBack() -> vec3f { return vec3f(look.backX, look.backY, look.backZ); }
+fn word(k: i32, w: i32) -> i32 { return i32(constraintWords[k * CONSTRAINT_WORDS + w]); }
+fn wordFloat(k: i32, w: i32) -> f32 { return bitcast<f32>(constraintWords[k * CONSTRAINT_WORDS + w]); }
+// Distance k's way from a to b in a's chart, through the unfolding it keeps.
+fn joinWay(k: i32, ca: i32, a: vec2f, cb: i32, b: vec2f, d: vec3f) -> vec2f
+{
+    if (ca == cb) { return b - a; }
+    let kind = word(k, LINK_WORD);
+    let fromT = word(k, LINK_WORD + 1);
+    let to = word(k, LINK_WORD + 2);
+    let c = wordFloat(k, LINK_WORD + 3);
+    let s = wordFloat(k, LINK_WORD + 4);
+    let sh = vec2f(wordFloat(k, LINK_WORD + 5), wordFloat(k, LINK_WORD + 6));
+    if (fromT == ca && to == cb && kind == 2) // a shared side
+    {
+        let q = b - sh;
+        return vec2f(c * q.x + s * q.y, -s * q.x + c * q.y) - a;
+    }
+    if (fromT == ca && to == cb && kind == 3) { return vec2f(c * b.x - s * b.y, s * b.x + c * b.y) + sh - a; } // unfolded
+    let inPlane = vec2f(dot(d, axisX(ca)), dot(d, axisY(ca)));
+    let laid = length(inPlane);
+    if (laid > 1e-9) { return inPlane * (length(d) / laid); }
+    return inPlane;
+}
+fn breakingOf(body: i32, w: i32) -> f32
+{
+    if (body >= 0 && body < look.bodyCount) { return breakingWords[3 * body + w]; }
+    return 0.0;
+}
+fn ahead(p: vec3f) -> f32 { return -dot(p - eye(), camBack()); }
+fn colourOf(body: i32, which: i32) -> vec4f
+{
+    if (body >= 0 && body < look.bodyCount) { return unpack4x8unorm(bodyColours[3 * body + which]); }
+    return vec4f(1.0);
+}
+fn stressed(c: vec3f, share: f32) -> vec3f
+{
+    return mix(c, vec3f(look.bloodR, look.bloodG, look.bloodB), clamp((share - look.calm) / (1.0 - look.calm), 0.0, 1.0));
+}
+fn packColour(c: vec3f) -> f32 { return bitcast<f32>(pack4x8unorm(vec4f(c, 1.0))); }
+fn putVertex(v: i32, p: vec3f, colour: f32) { vertices[v] = vec4f(p, colour); }
+fn empty(start: i32, count: i32)
+{
+    for (var v = start; v < start + count; v++) { vertices[v] = vec4f(0.0); }
+}
+fn raised(p: vec3f, units: f32, hairs: f32) -> vec3f
+{
+    let towards = eye() - p;
+    let dist = length(towards);
+    if (dist > 0.0) { return p + towards * (min(units + hairs * look.lift * dist, 0.5 * dist) / dist); }
+    return p;
+}
+// A disc of radius r round (cell, p): its rim's corners walked out along
+// the surface, a fan of triangles from its middle.
+fn fan(base: i32, cell: i32, p: vec2f, r: f32, corners: i32, units: f32, hairs: f32, colour: f32)
+{
+    let middle = raised(position(cell, p), units, hairs);
+    var first = middle;
+    var last = middle;
+    for (var k = 0; k < corners; k++)
+    {
+        let angle = f32(k) * 6.28318530718 / f32(corners);
+        var c = cell;
+        var q = p;
+        var carry = vec2f(0.0);
+        go(&c, &q, vec2f(cos(angle), sin(angle)) * r, &carry);
+        let next = raised(position(c, q), units, hairs);
+        if (k == 0) { first = next; }
+        else
+        {
+            putVertex(base + 3 * (k - 1), middle, colour);
+            putVertex(base + 3 * (k - 1) + 1, last, colour);
+            putVertex(base + 3 * (k - 1) + 2, next, colour);
+        }
+        last = next;
+    }
+    putVertex(base + 3 * (corners - 1), middle, colour);
+    putVertex(base + 3 * (corners - 1) + 1, last, colour);
+    putVertex(base + 3 * (corners - 1) + 2, first, colour);
+}
+fn ribbon(q: i32)
+{
+    let k = drawnJoins[q];
+    let base = 6 * look.dotCorners * look.count + 3 * look.filledCount + 12 * q;
+    let a = word(k, A_WORD);
+    let b = word(k, A_WORD + 1);
+    if (word(k, KIND_WORD) != 1 || constraintWords[k * CONSTRAINT_WORDS + BROKEN_WORD] != 0u || particles[a].gone != 0u)
+    {
+        empty(base, 12);
+        return;
+    }
+    let ca = particles[a].cell;
+    let cb = particles[b].cell;
+    let pa = position(ca, at(a));
+    let pb = position(cb, at(b));
+    let way = joinWay(k, ca, at(a), cb, at(b), pb - pa);
+    let rest = wordFloat(k, REST_WORD);
+    let stretch = breakingOf(particles[a].body, 0);
+    var share = 0.0;
+    if (stretch > 0.0 && rest > 0.0)
+    {
+        let strain = (length(way) - rest) / rest;
+        share = select(-strain / (DRAW_COMPRESSION * stretch), strain / stretch, strain > 0.0);
+    }
+    let colour = packColour(stressed(colourOf(particles[a].body, 0).rgb, share));
+    if (ahead(pa) <= look.nearZ || ahead(pb) <= look.nearZ)
+    {
+        empty(base, 12);
+        return;
+    }
+    var cm = ca;
+    var qm = at(a);
+    var carry = vec2f(0.0);
+    go(&cm, &qm, way * 0.5, &carry);
+    var p = array<vec3f, 3>(pa, position(cm, qm), pb);
+    var cell = array<i32, 3>(ca, cm, cb);
+    let r = 0.5 * (particles[a].radius + particles[b].radius);
+    let units = (look.bodyLift + look.layerStep) * r;
+    var left: array<vec3f, 3>;
+    var right: array<vec3f, 3>;
+    for (var m = 0; m < 3; m++)
+    {
+        let along = p[min(m + 1, 2)] - p[max(m - 1, 0)];
+        var across = cross(cross(axisX(cell[m]), axisY(cell[m])), along);
+        let l = length(across);
+        if (l > 0.0) { across = across / l; } else { across = vec3f(0.0); }
+        let halfWidth = 0.5 * max(look.joinShare * r, look.linePixels * f32(look.sampling) * max(ahead(p[m]), look.nearZ) / look.focal);
+        left[m] = raised(p[m] + across * halfWidth, units, 1.0);
+        right[m] = raised(p[m] - across * halfWidth, units, 1.0);
+    }
+    for (var m = 0; m < 2; m++)
+    {
+        putVertex(base + 6 * m, left[m], colour);
+        putVertex(base + 6 * m + 1, right[m], colour);
+        putVertex(base + 6 * m + 2, right[m + 1], colour);
+        putVertex(base + 6 * m + 3, left[m], colour);
+        putVertex(base + 6 * m + 4, right[m + 1], colour);
+        putVertex(base + 6 * m + 5, left[m + 1], colour);
+    }
+}
+fn drawDisc(i: i32)
+{
+    let outline = 3 * look.dotCorners * i;
+    let halo = 3 * look.dotCorners * (look.count + i) + 3 * look.filledCount;
+    let core = 6 * look.dotCorners * look.count + 3 * look.filledCount + 12 * look.distanceCount + 3 * look.coreCorners * i;
+    let cell = particles[i].cell;
+    let p = position(cell, at(i));
+    let dist = ahead(p);
+    if (particles[i].gone != 0u || dist <= look.nearZ)
+    {
+        empty(outline, 3 * look.dotCorners);
+        empty(halo, 3 * look.dotCorners);
+        empty(core, 3 * look.coreCorners);
+        return;
+    }
+    let rim = colourOf(particles[i].body, 2);
+    if (rim.a == 0.0) { empty(outline, 3 * look.dotCorners); }
+    else
+    {
+        fan(outline, cell, at(i),
+            particles[i].radius + max(look.outlineShare * particles[i].radius, look.outlinePixels * f32(look.sampling) * dist / look.focal),
+            look.dotCorners, (look.bodyLift - look.layerStep) * particles[i].radius, 1.0, packColour(rim.rgb));
+    }
+    let c = colourOf(particles[i].body, 1).rgb;
+    let least = 0.5 * look.dotPixels * f32(look.sampling) * dist / look.focal;
+    let radius = particles[i].radius;
+    let units = look.bodyLift * radius;
+    fan(halo, cell, at(i), max(radius, least), look.dotCorners, units, 1.0, packColour(c * look.haloShade));
+    fan(core, cell, at(i), max(look.coreShare * radius, least), look.coreCorners, units + 2.0 * look.layerStep * radius, 1.0,
+        packColour(stressed(c, bitcast<f32>(atomicLoad(&nodeShares[i])))));
+}
+// A selected body's triangle, filled in its halos' colour.
+fn fillTriangle(t: i32)
+{
+    let base = 3 * look.dotCorners * look.count + 3 * t;
+    for (var c = 0; c < 3; c++)
+    {
+        let i = filled[3 * t + c];
+        let p = position(particles[i].cell, at(i));
+        let colour = packColour(colourOf(particles[i].body, 1).rgb * look.haloShade);
+        var spot = vec3f(0.0);
+        if (particles[i].gone == 0u) { spot = raised(p, (look.bodyLift - 0.5 * look.layerStep) * particles[i].radius, 1.0); }
+        putVertex(base + c, spot, colour);
+    }
+}
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let q = i32(gid.x);
+    if (look.drawPass == 0)
+    {
+        if (q < look.count) { atomicStore(&nodeShares[q], 0u); }
+    }
+    else if (look.drawPass == 1)
+    {
+        if (q >= look.constraintCount || word(q, KIND_WORD) != 2 || constraintWords[q * CONSTRAINT_WORDS + BROKEN_WORD] != 0u)
+        {
+            return;
+        }
+        let j = word(q, A_WORD + 1);
+        let bend = breakingOf(particles[j].body, 1);
+        var share = 0.0;
+        if (bend > 0.0) { share = abs(wordFloat(q, LAST_WORD) - wordFloat(q, REST_WORD)) / bend; }
+        atomicMax(&nodeShares[j], bitcast<u32>(share));
+    }
+    else if (q < look.distanceCount) { ribbon(q); }
+    else if (q < look.distanceCount + look.count) { drawDisc(q - look.distanceCount); }
+    else if (q < look.distanceCount + look.count + look.filledCount) { fillTriangle(q - look.distanceCount - look.count); }
+}
+)";
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1489,7 +1731,8 @@ std::string webGpuSource(int program)
     case P::PATCH: return LIBRARY + PATCH_MAIN;
     case P::SPRINGS: return LIBRARY + SPRINGS_MAIN;
     case P::LASTS: return LIBRARY + LASTS_MAIN;
-    default: return ""; // (the bodies drawn: OpenGL's only, for now)
+    case P::DRAW: return LIBRARY + DRAW_MAIN;
+    default: return "";
     }
 }
 

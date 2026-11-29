@@ -19,6 +19,7 @@
 #include "mobius/core/space_point.hpp"
 #include "mobius/core/thread_pool.hpp"
 #include "mobius/core/vec2.hpp"
+#include "mobius/gpu/body_mesh.hpp"
 #include "mobius/gpu/gpu_physics.hpp"
 #include "mobius/particles/particle_shapes.hpp"
 #include "mobius/particles/particle_space.hpp"
