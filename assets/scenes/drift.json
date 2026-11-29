@@ -1,0 +1,14 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "duration": 24,
+  "moments": [0, 6, 12, 18, 24],
+  "bodies": [
+    { "name": "tough sheet", "shape": "lattice", "columns": 24, "rows": 12, "spacing": 4,
+      "at": [214, 64.918325, 575], "towards": [0, 0, -1], "speed": 12, "material": "rigid", "strength": "tough" },
+    { "name": "grazing sheet", "shape": "lattice", "columns": 24, "rows": 12, "spacing": 4,
+      "at": [290, 64.918325, 240], "towards": [0, 0, 1], "speed": 12, "material": "rigid" },
+    { "name": "brittle sheet", "shape": "lattice", "columns": 24, "rows": 12, "spacing": 4,
+      "at": [710, 64.918325, 400], "towards": [-1, 0, 0], "speed": 12, "material": "rigid", "strength": "brittle" }
+  ]
+}

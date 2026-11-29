@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Cow Shrine: since the world turned out to be a cow (spot.obj), its
+  creatures built it a temple. A cow's head seen from above, facing north
+  (-y): stone walls round the head with a doorway at the mouth, marble horns,
+  stone ears, two amber eyes that glow, an obsidian muzzle with gem nostrils,
+  and Spot's dark patches on the floor. About 100 units across. Model space:
+  origin (0,0) is the middle of the head (its anchor on a surface).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="-55 -60 110 110">
+  <!-- The head's walls: an outer outline round an inner one, in blocks, the
+       mouth left open as the doorway. -->
+  <g fill="none" stroke="#a09078" data-texture="stone_block.json"
+     data-bump="0.6" data-bump-size="8" data-bump-detail="2" data-bump-shape="terraced">
+    <polygon points="-26,-38 26,-38 22,-33 -22,-33" />
+    <polygon points="26,-38 34,8 29,8 22,-33" />
+    <polygon points="34,8 18,40 15,35 29,8" />
+    <polygon points="18,40 7,40 7,35 15,35" />
+    <polygon points="-7,40 -18,40 -15,35 -7,35" />
+    <polygon points="-18,40 -34,8 -29,8 -15,35" />
+    <polygon points="-34,8 -26,-38 -22,-33 -29,8" />
+    <!-- The ears -->
+    <polygon points="-33,-22 -48,-28 -53,-19 -35,-13" />
+    <polygon points="33,-22 48,-28 53,-19 35,-13" />
+  </g>
+  <!-- The horns -->
+  <g fill="none" stroke="#c8c8d8" data-texture="marble.json">
+    <polygon points="-24,-38 -15,-38 -17,-47 -26,-57 -29,-50" />
+    <polygon points="24,-38 15,-38 17,-47 26,-57 29,-50" />
+  </g>
+  <!-- The eyes: they glow -->
+  <g fill="none" stroke="#ffb43c" data-texture="amber_crystal.json">
+    <circle cx="-12" cy="-19" r="2.5" />
+    <circle cx="12" cy="-19" r="2.5" />
+  </g>
+  <!-- The muzzle and its nostrils -->
+  <ellipse cx="0" cy="18" rx="13" ry="8" fill="none" stroke="#18161f" data-texture="obsidian.json" />
+  <g fill="none" stroke="#ffaa3c" data-texture="gem_amber.json">
+    <circle cx="-5" cy="18" r="1.8" />
+    <circle cx="5" cy="18" r="1.8" />
+  </g>
+  <!-- Spot's patches on the floor -->
+  <g fill="none" stroke="#18161f" data-texture="obsidian.json">
+    <ellipse cx="-15" cy="-4" rx="5" ry="4" />
+    <ellipse cx="16" cy="-6" rx="4" ry="6" />
+    <ellipse cx="2" cy="-27" rx="3" ry="2.5" />
+  </g>
+</svg>

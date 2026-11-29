@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A small ruined stone hut, origin at its top-left corner (160 x 130).
+  Built blocks: small terraced bumps (chipped stone). Glass window in the
+  north wall, doorway in the south wall, a lamp inside.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="130">
+  <g fill="none" stroke="#a09078" data-texture="stone_block.json">
+    <rect x="0" y="0" width="60" height="8"
+          data-bump="0.8" data-bump-size="10" data-bump-detail="2" data-bump-shape="terraced" />
+    <rect x="100" y="0" width="60" height="8"
+          data-bump="0.8" data-bump-size="10" data-bump-detail="2" data-bump-shape="terraced" />
+    <rect x="0" y="8" width="8" height="122"
+          data-bump="0.8" data-bump-size="10" data-bump-detail="2" data-bump-shape="terraced" />
+    <rect x="152" y="8" width="8" height="122"
+          data-bump="0.8" data-bump-size="10" data-bump-detail="2" data-bump-shape="terraced" />
+    <rect x="8" y="122" width="42" height="8"
+          data-bump="0.8" data-bump-size="10" data-bump-detail="2" data-bump-shape="terraced" />
+    <rect x="110" y="122" width="42" height="8"
+          data-bump="0.8" data-bump-size="10" data-bump-detail="2" data-bump-shape="terraced" />
+  </g>
+  <rect x="60" y="1" width="40" height="6" fill="none" stroke="#20ff20" data-texture="window_glass.json" />
+  <circle cx="80" cy="60" r="5" fill="none" stroke="#ffbe78" data-texture="lamp.json" />
+</svg>

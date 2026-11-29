@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Test ball: a polished stone ball to push around (Physics::addBall), placed
+  near the spawn by main.cpp. Model space: origin (0,0) is its centre. Its
+  physics radius is read from the outline (ObjectModel::radius).
+  Its marble veins turn with it, so it shows rolling.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="-10 -10 20 20">
+  <circle cx="0" cy="0" r="10" fill="none" stroke="#9098b0" data-texture="marble.json" />
+</svg>
