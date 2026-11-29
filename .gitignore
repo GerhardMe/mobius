@@ -6,3 +6,6 @@
 *.d
 result
 /out/
+/libmobius-wasm.a
+/mobius-check.js
+/mobius-check.wasm

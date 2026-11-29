@@ -8,16 +8,17 @@ Mobius: fast particle physics on curved 2D surfaces (C++17), on the CPU or the G
 nix develop      # new files must be `git add`ed before Nix sees them (flake)
 make
 ./mobius-check assets/scenes/hump.json out.png [--gpu [--profile]]
+make wasm        # the web build (CPU): node mobius-check.js scene.json out.png
 ```
 
-- `mobius-check` prints a timeline (each body's middle, speed, the worst strain, every half second). To check a change that should keep behaviour, compare the timelines before and after (save them to files and diff); Saddle's `--check` gives the same timelines.
+- `mobius-check` prints a timeline (each body's middle, speed, the worst strain, every half second). To check a change that should keep behaviour, compare the timelines before and after (save them to files and diff); Saddle's `--check` gives the same timelines; the wasm build the same until something breaks, then near (its maths library rounds differently: `docs/PLAN.md` 2).
 - Laying a scene's objects is cached in `.cache/`; raise `LAYING_VERSION` in `src/shapes/laid_cache.cpp` when laying changes what it makes.
 
 ## Working with the user
 
 - Plan, then one concrete step at a time; a step is done when checked and documented.
 - Commit only when asked; push only when asked.
-- Ask before adding a dependency (approved: geometry-central with Eigen, GLM, pugixml; SDL2 for the check only).
+- Ask before adding a dependency (approved: geometry-central with Eigen, GLM, pugixml; SDL2 for the check only; Emscripten and Node for the web build).
 - Don't change behaviour silently: a change meant to keep behaviour keeps the timelines.
 - Be plain and brief when reporting.
 

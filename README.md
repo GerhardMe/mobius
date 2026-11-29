@@ -40,6 +40,19 @@ make                # libmobius.a and mobius-check
 ./mobius-check assets/scenes/wormhole.json out.png --gpu
 ```
 
+For the web (the CPU's physics, threaded, as WebAssembly), in the same shell:
+
+```bash
+make wasm           # libmobius-wasm.a and mobius-check.js
+node mobius-check.js assets/scenes/hump.json out.png
+```
+
+The dev shell builds geometry-central and pugixml for the web too (`flake.nix`).
+The threads are Web Workers on shared memory, so a page using the library
+must be served cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Embedder-Policy: require-corp`). The GPU's physics is not on
+the web yet: WebGL2 has no compute shaders (see `docs/PLAN.md`).
+
 Without Nix you need a C++17 compiler, [geometry-central](https://github.com/nmwsharp/geometry-central)
 (with Eigen), GLM and pugixml, plus OpenGL's headers. The check also needs
 SDL2. Includes are written from `src/` (`#include "particles/particle_world.hpp"`).
