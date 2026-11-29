@@ -11,7 +11,7 @@ break. The same step runs on the CPU (threaded) or entirely on the GPU,
 the data kept there: OpenGL 4.3 compute shaders, or WebGPU (WGSL), which
 runs on the desktop and in the browser alike.
 
-**See it in the browser:** [mobius-demo](https://github.com/GerhardMe/mobius-demo).
+**See it in the browser:** [mobius.gerhard.page](https://mobius.gerhard.page) ([mobius-demo](https://github.com/GerhardMe/mobius-demo)).
 
 Pulled out of [Saddle](https://github.com/GerhardMe/saddle) (the sandbox and
 map maker built on it), which came out of the game Displaced.
