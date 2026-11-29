@@ -9,6 +9,11 @@
 // (a column per moment). False if the scene does not load or the PNG cannot
 // be written. onGpu: the physics on the GPU (GpuPhysics; its time printed
 // at the end; profile: each program's too); false if there is no OpenGL 4.3.
+// onWebGpu: the same on WebGPU (where built with it: MOBIUS_WEBGPU).
+// noWait: the breaks never waited for (GpuPhysics::waitForBreaks off);
+// lateReads: what is printed read from the GPU's snapshot of the step
+// before (ParticleWorld::lateReads, a window's way).
 // ---------------------------------------------------------------------------
 bool runCheck(const std::string &scenePath, const std::string &surfacesDir, const std::string &pngPath,
-              bool onGpu = false, bool profile = false);
+              bool onGpu = false, bool profile = false, bool onWebGpu = false, bool noWait = false,
+              bool lateReads = false);

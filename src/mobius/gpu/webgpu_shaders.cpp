@@ -1,0 +1,1496 @@
+#include "mobius/gpu/gpu_physics.hpp"
+#include "mobius/gpu/webgpu_device.hpp"
+#include <cstddef>
+#include <string>
+
+namespace mobius
+{
+// ---------------------------------------------------------------------------
+// The physics' shaders in WGSL, for WebGpuDevice: gl_device.cpp's GLSL line
+// for line (see there for why each is as it is), with WGSL's differences:
+// - The uniforms one struct (uni), set per dispatch.
+// - What is used atomically is declared atomic everywhere (the flags, the
+//   requests' count, the kept slots' owner and ready, the grid, a
+//   constraint's broken), read and written with atomicLoad and atomicStore
+//   where GLSL reads it plainly. A compare-and-swap is WGSL's weak one,
+//   tried again while it failed spuriously (GLSL's is strong).
+// - Out and inout parameters are pointers; a ternary is select or an if;
+//   bitwise and logical operators are bracketed apart (WGSL's grammar).
+// - Names WGSL keeps for itself renamed: from (fromT; a kept slot's: owner),
+//   pass, distance, step.
+// - The joins' two kinds (in shared memory or not) by which helpers are put
+//   in (CELL, AT, ...), not by #define.
+// - The counts' sum (scan) on 256 threads (WebGPU's least limit) where GLSL
+//   has 1024: each sums a quarter as many buckets more; the same sums.
+// Every program is this library and its entry point; WebGpuDevice keeps
+// only what the entry point reaches (so a program declares only the
+// buffers it uses: WebGPU limits how many).
+// ---------------------------------------------------------------------------
+namespace
+{
+std::string n(long v) { return std::to_string(v); }
+
+const std::string LIBRARY = R"(
+struct Cell
+{
+    corner: array<f32, 6>,
+    turnCos: array<f32, 3>,
+    turnSin: array<f32, 3>,
+    shift: array<f32, 6>,
+    twin: array<i32, 3>,
+    neighbours: array<i32, 3>,
+    origin: array<f32, 3>,
+    x: array<f32, 3>,
+    y: array<f32, 3>,
+    inverseDet: f32,
+    unused: array<f32, 2>,
+}
+struct Particle
+{
+    cell: i32,
+    px: f32, py: f32, vx: f32, vy: f32,
+    inverseMass: f32, radius: f32, drag: f32,
+    body: i32,
+    category: u32, mask: u32, gone: u32,
+}
+struct Flags
+{
+    broke: atomic<u32>,
+    lostLinks: atomic<u32>,
+    lostWalls: atomic<u32>,
+    lostNeighbours: atomic<u32>,
+    fastestBits: atomic<u32>,
+    lostTouches: atomic<u32>,
+    breaks: array<u32>, // the frame's breaks (broke of them; MOST_BREAKS kept)
+}
+struct Uniforms
+{
+    h: f32, stepTime: f32, friction: f32, restitution: f32, widest: f32,
+    count: i32, buckets: i32, colourCount: i32, bodyCount: i32, meetJoined: i32, meetList: i32, meetApart: i32,
+    apartCount: i32, firstBatch: i32, slotsAt: i32, rangesAt: i32, listAt: i32, restsAt: i32,
+    constraintCount: i32, springCount: i32, meetSelf: i32, patchCount: i32, moveAfter: i32, unused: i32,
+}
+@group(0) @binding(0) var<storage, read> cells: array<Cell>;
+@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(5) var<storage, read_write> flags: Flags;
+@group(0) @binding(6) var<storage, read_write> scratch: array<i32>; // the searches' queues, a stretch a thread
+@group(1) @binding(0) var<uniform> uni: Uniforms;
+
+const UNFOLD_MOST: i32 = )" + n(GpuPhysics::UNFOLD_MOST) + R"(;
+const MOST_WALLS: i32 = )" + n(GpuPhysics::MOST_WALLS) + R"(;
+const WALL_FLOATS: i32 = )" + n(4 * GpuPhysics::MOST_WALLS) + R"(;
+const WALL_QUEUE: i32 = )" + n(GpuPhysics::WALL_QUEUE) + R"(;
+const MOST_NEIGHBOURS: i32 = )" + n(GpuPhysics::MOST_NEIGHBOURS) + R"(;
+const MOST_TOUCHES: i32 = )" + n(GpuPhysics::MOST_TOUCHES) + R"(;
+const MOST_SHARED: i32 = )" + n(GpuPhysics::MOST_SHARED) + R"(;
+const MOST_BREAKS: i32 = )" + n(GpuPhysics::MOST_BREAKS) + R"(;
+const JOIN_THREADS: i32 = )" + n(GpuPhysics::JOIN_THREADS) + R"(;
+const WALLS_BIT: u32 = 0x80000000u;
+
+fn corner(t: i32, k: i32) -> vec2f { return vec2f(cells[t].corner[2 * k], cells[t].corner[2 * k + 1]); }
+fn sideShift(t: i32, k: i32) -> vec2f { return vec2f(cells[t].shift[2 * k], cells[t].shift[2 * k + 1]); }
+fn axisX(cell: i32) -> vec3f { return vec3f(cells[cell].x[0], cells[cell].x[1], cells[cell].x[2]); }
+fn axisY(cell: i32) -> vec3f { return vec3f(cells[cell].y[0], cells[cell].y[1], cells[cell].y[2]); }
+fn position(cell: i32, p: vec2f) -> vec3f
+{
+    return vec3f(cells[cell].origin[0], cells[cell].origin[1], cells[cell].origin[2]) + axisX(cell) * p.x +
+           axisY(cell) * p.y;
+}
+fn cross2(a: vec2f, b: vec2f) -> f32 { return a.x * b.y - a.y * b.x; }
+fn perp(v: vec2f) -> vec2f { return vec2f(-v.y, v.x); }
+fn turnBy(v: vec2f, t: vec2f, same: bool) -> vec2f
+{
+    if (same) { return v; }
+    return vec2f(t.x * v.x - t.y * v.y, t.y * v.x + t.x * v.y);
+}
+fn turnBack(v: vec2f, t: vec2f, same: bool) -> vec2f
+{
+    if (same) { return v; }
+    return vec2f(t.x * v.x + t.y * v.y, -t.y * v.x + t.x * v.y);
+}
+// The step's reach beyond touching (ParticleWorld::gatherNearby).
+fn margin() -> f32 { return max(1.0, 2.0 * bitcast<f32>(atomicLoad(&flags.fastestBits)) * uni.stepTime); }
+
+fn rayClosest(p: vec2f, d: vec2f, a: vec2f, ab: vec2f, slack: f32) -> f32
+{
+    let denominator = d.x * ab.y - d.y * ab.x;
+    if (abs(denominator) < 1e-12) { return -1e30; }
+    let ap = a - p;
+    let along = (ap.x * d.y - ap.y * d.x) / denominator;
+    if (along < -slack || along > 1.0 + slack) { return -1e30; }
+    return (ap.x * ab.y - ap.y * ab.x) / denominator;
+}
+
+fn walk(triangleP: ptr<function, i32>, pointP: ptr<function, vec2f>, directionP: ptr<function, vec2f>, maxDistance: f32)
+{
+    var triangle = *triangleP;
+    var point = *pointP;
+    var direction = *directionP;
+    var gone = 0.0;
+    var cameIn = -1;
+    for (var walkStep = 0; walkStep < 8192; walkStep++)
+    {
+        var leave = 1e30;
+        var side = -1;
+        for (var round = 0; round < 2; round++)
+        {
+            let slack = select(1e-3, 1e-5, round == 0);
+            for (var k = 0; k < 3; k++)
+            {
+                if (k == cameIn) { continue; }
+                let a = corner(triangle, k);
+                let ab = corner(triangle, (k + 1) % 3) - a;
+                let outwards = direction.x * ab.y - direction.y * ab.x;
+                if (outwards <= select(0.0, -slack * sqrt(ab.x * ab.x + ab.y * ab.y), round == 1)) { continue; }
+                let t = rayClosest(point, direction, a, ab, slack);
+                if (t >= -slack && t < leave)
+                {
+                    leave = max(0.0, t);
+                    side = k;
+                }
+            }
+            if (side >= 0) { break; }
+        }
+        if (side < 0) { break; }
+        let reach = min(leave, maxDistance - gone);
+        point = point + direction * reach;
+        gone += reach;
+        let next = cells[triangle].neighbours[side];
+        if (reach < leave || gone >= maxDistance || next < 0 || cells[triangle].twin[side] < 0) { break; }
+        let c = cells[triangle].turnCos[side];
+        let s = cells[triangle].turnSin[side];
+        point = vec2f(c * point.x - s * point.y, s * point.x + c * point.y) + sideShift(triangle, side);
+        direction = vec2f(c * direction.x - s * direction.y, s * direction.x + c * direction.y);
+        cameIn = cells[triangle].twin[side];
+        triangle = next;
+    }
+    *triangleP = triangle;
+    *pointP = point;
+    *directionP = direction;
+}
+
+fn go(cellP: ptr<function, i32>, pP: ptr<function, vec2f>, v: vec2f, carry: ptr<function, vec2f>)
+{
+    let cell = *cellP;
+    let p = *pP;
+    let to = p + v;
+    let c1 = corner(cell, 1);
+    let c2 = corner(cell, 2);
+    let w1 = (to.x * c2.y - to.y * c2.x) * cells[cell].inverseDet;
+    let w2 = (c1.x * to.y - c1.y * to.x) * cells[cell].inverseDet;
+    if (w1 > 1e-6 && w2 > 1e-6 && 1.0 - w1 - w2 > 1e-6)
+    {
+        *pP = to;
+        return;
+    }
+    let len = sqrt(v.x * v.x + v.y * v.y);
+    if (len <= 0.0) { return; }
+    var triangle = cell;
+    let start = v * (1.0 / len);
+    var point = p;
+    var dir = start;
+    walk(&triangle, &point, &dir, len);
+    if (triangle != cell)
+    {
+        let c = dot(start, dir);
+        let s = start.x * dir.y - start.y * dir.x;
+        let was = *carry;
+        *carry = vec2f(c * was.x - s * was.y, s * was.x + c * was.y);
+    }
+    *cellP = triangle;
+    *pP = point;
+}
+
+// SurfaceParticleSpace::unfold's answers, kept (see the GLSL).
+struct Laid
+{
+    triangle: i32,
+    c: f32,
+    s: f32,
+    shift: vec2f,
+}
+struct Kept
+{
+    owner: atomic<i32>,
+    to: i32,
+    ready: atomic<u32>,
+    c: f32, s: f32, sx: f32, sy: f32,
+}
+struct Requests
+{
+    requested: atomic<u32>,
+    request: array<vec2i>,
+}
+@group(0) @binding(16) var<storage, read_write> kept: array<Kept>;
+@group(0) @binding(17) var<storage, read_write> requests: Requests;
+const KEPT: i32 = )" + n(GpuPhysics::KEPT) + R"(;
+const MOST_REQUESTS: i32 = )" + n(GpuPhysics::MOST_REQUESTS) + R"(;
+const EMPTY: i32 = -1;
+const DEAD: i32 = -2;
+const PROBES: i32 = 32;
+fn slotHash(fromT: i32, to: i32) -> u32 { return (u32(fromT) * 2654435761u) ^ (u32(to) * 2246822519u); }
+// 1: kept and reached, 0: kept, not reached; -1: not kept yet (claimed and
+// asked for here, or pending).
+fn lookUp(fromT: i32, to: i32, found: ptr<function, Laid>) -> i32
+{
+    *found = Laid(to, 0.0, 0.0, vec2f(0.0));
+    let hash = slotHash(fromT, to);
+    for (var probe = 0; probe < PROBES; probe++)
+    {
+        let slot = i32((hash + u32(probe)) & u32(KEPT - 1));
+        var was = atomicLoad(&kept[slot].owner);
+        if (was == EMPTY)
+        {
+            if (atomicLoad(&requests.requested) >= u32(MOST_REQUESTS)) { return -1; }
+            var swapped = atomicCompareExchangeWeak(&kept[slot].owner, EMPTY, fromT);
+            while (!swapped.exchanged && swapped.old_value == EMPTY)
+            {
+                swapped = atomicCompareExchangeWeak(&kept[slot].owner, EMPTY, fromT);
+            }
+            was = swapped.old_value;
+            if (was == EMPTY)
+            {
+                kept[slot].to = to;
+                let q = atomicAdd(&requests.requested, 1u);
+                if (q < u32(MOST_REQUESTS)) { requests.request[q] = vec2i(slot, 0); }
+                else { kept[slot].to = DEAD; }
+                return -1;
+            }
+        }
+        if (was == fromT && kept[slot].to == to)
+        {
+            if (atomicLoad(&kept[slot].ready) == 0u) { return -1; }
+            *found = Laid(to, kept[slot].c, kept[slot].s, vec2f(kept[slot].sx, kept[slot].sy));
+            if ((*found).c != 0.0 || (*found).s != 0.0) { return 1; }
+            return 0;
+        }
+    }
+    return -1;
+}
+
+// ChartLink and SurfaceParticleSpace::link.
+const SAME: i32 = 1;
+const SIDE: i32 = 2;
+const UNFOLDED: i32 = 3;
+const FAR: i32 = 4;
+struct Link
+{
+    kind: i32,
+    fromT: i32,
+    to: i32,
+    c: f32, s: f32, sx: f32, sy: f32,
+}
+fn makeLink(fromT: i32, to: i32) -> Link
+{
+    var l = Link(FAR, fromT, to, 1.0, 0.0, 0.0, 0.0);
+    if (fromT == to)
+    {
+        l.kind = SAME;
+        return l;
+    }
+    for (var k = 0; k < 3; k++)
+    {
+        if (cells[fromT].neighbours[k] == to && cells[fromT].twin[k] >= 0)
+        {
+            let sh = sideShift(fromT, k);
+            return Link(SIDE, fromT, to, cells[fromT].turnCos[k], cells[fromT].turnSin[k], sh.x, sh.y);
+        }
+    }
+    var laid: Laid;
+    let known = lookUp(fromT, to, &laid);
+    if (known == 1) { return Link(UNFOLDED, fromT, to, laid.c, laid.s, laid.shift.x, laid.shift.y); }
+    if (known < 0) { l.fromT = -1; } // asked for: measured as far this once
+    return l;
+}
+
+// SurfaceParticleSpace::between from a link (cells different).
+fn via(l: Link, cellA: i32, a: vec2f, cellB: i32, b: vec2f, turn: ptr<function, vec2f>) -> vec2f
+{
+    *turn = vec2f(1.0, 0.0);
+    if (l.kind == SIDE)
+    {
+        let q = b - vec2f(l.sx, l.sy);
+        *turn = vec2f(l.c, l.s);
+        return vec2f(l.c * q.x + l.s * q.y, -l.s * q.x + l.c * q.y) - a;
+    }
+    if (l.kind == UNFOLDED)
+    {
+        *turn = vec2f(l.c, -l.s);
+        return vec2f(l.c * b.x - l.s * b.y, l.s * b.x + l.c * b.y) + vec2f(l.sx, l.sy) - a;
+    }
+    // farBetween
+    let ax = axisX(cellA);
+    let ay = axisY(cellA);
+    let bx = axisX(cellB);
+    let by = axisY(cellB);
+    let x = vec2f(dot(ax, bx), dot(ax, by));
+    let lx = length(x);
+    if (lx > 1e-6) { *turn = x * (1.0 / lx); }
+    let d = position(cellB, b) - position(cellA, a);
+    let inPlane = vec2f(dot(d, ax), dot(d, ay));
+    let laid = length(inPlane);
+    let chord = length(d);
+    if (laid > 1e-9) { return inPlane * (chord / laid); }
+    return inPlane;
+}
+
+fn at(i: i32) -> vec2f { return vec2f(particles[i].px, particles[i].py); }
+fn velocityOf(i: i32) -> vec2f { return vec2f(particles[i].vx, particles[i].vy); }
+fn store(i: i32, cell: i32, p: vec2f, velocity: vec2f)
+{
+    particles[i].cell = cell;
+    particles[i].px = p.x;
+    particles[i].py = p.y;
+    particles[i].vx = velocity.x;
+    particles[i].vy = velocity.y;
+}
+// ParticleWorld::place: moved by v, its velocity only carried along.
+fn place(i: i32, v: vec2f)
+{
+    if (v.x == 0.0 && v.y == 0.0) { return; }
+    var velocity = velocityOf(i);
+    var cell = particles[i].cell;
+    var p = at(i);
+    go(&cell, &p, v, &velocity);
+    store(i, cell, p, velocity);
+}
+// ParticleWorld::shift: moved by v, its velocity changed by v over the substep.
+fn shift(i: i32, v: vec2f)
+{
+    if (v.x == 0.0 && v.y == 0.0) { return; }
+    var velocity = velocityOf(i) + v * (1.0 / uni.h);
+    var cell = particles[i].cell;
+    var p = at(i);
+    go(&cell, &p, v, &velocity);
+    store(i, cell, p, velocity);
+}
+
+// The grid of ParticleWorld::gatherNearby: the counts, the starts (one
+// more), the cursors, then the particles filed.
+@group(0) @binding(12) var<storage, read_write> grid: array<atomic<i32>>;
+fn cubeSize() -> f32 { return 2.0 * uni.widest + 2.0 * margin(); }
+fn cubeOf(i: i32) -> vec3i { return vec3i(floor(position(particles[i].cell, at(i)) / cubeSize())); }
+fn bucketOf(c: vec3i) -> i32
+{
+    let hash = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u);
+    return i32(hash & u32(uni.buckets - 1));
+}
+fn startAt() -> i32 { return uni.buckets; }
+fn cursorAt() -> i32 { return 2 * uni.buckets + 1; }
+fn filedAt() -> i32 { return 3 * uni.buckets + 1; }
+
+// Per particle: the walls within its reach, its touches this substep, its
+// neighbours this step, its contacts' sum.
+struct Wall
+{
+    ax: f32, ay: f32, bx: f32, by: f32,
+    shape: i32,
+}
+@group(0) @binding(8) var<storage, read> walls: array<Wall>;
+@group(0) @binding(9) var<storage, read> wallStart: array<i32>;
+struct Near
+{
+    cell: i32,
+    count: i32,
+    w: array<f32, WALL_FLOATS>,
+}
+@group(0) @binding(10) var<storage, read_write> near: array<Near>;
+struct Touches
+{
+    count: i32,
+    cell: array<i32, MOST_TOUCHES>,
+    nx: array<f32, MOST_TOUCHES>,
+    ny: array<f32, MOST_TOUCHES>,
+    before: array<f32, MOST_TOUCHES>,
+}
+@group(0) @binding(11) var<storage, read_write> touches: array<Touches>;
+struct Neighbours
+{
+    count: i32,
+    j: array<i32, MOST_NEIGHBOURS>,
+    link: array<Link, MOST_NEIGHBOURS>,
+}
+@group(0) @binding(13) var<storage, read_write> neighbours: array<Neighbours>;
+@group(0) @binding(14) var<storage, read_write> deltas: array<vec4f>;
+@group(0) @binding(15) var<storage, read> meet: array<i32>;
+// Each constraint's words, as the contacts and the snapshot read them.
+@group(0) @binding(2) var<storage, read> constraintWords: array<u32>;
+const CONSTRAINT_WORDS: i32 = )" + n(sizeof(ParticleWorld::Constraint) / 4) + R"(;
+const BROKEN_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, broken) / 4) + R"(;
+const LAST_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, last) / 4) + R"(;
+
+fn closest(p: vec2f, a: vec2f, b: vec2f) -> vec2f
+{
+    let ab = b - a;
+    let t = ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / (ab.x * ab.x + ab.y * ab.y);
+    return a + ab * clamp(t, 0.0, 1.0);
+}
+fn toSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 { return length(p - closest(p, a, b)); }
+
+// A wall (a, b in i's chart) kept in near[i]; the list full, it takes the
+// farthest one's place if it is nearer to p.
+fn keepWall(i: i32, p: vec2f, found: ptr<function, i32>, lost: ptr<function, bool>, a: vec2f, b: vec2f)
+{
+    if (*found == MOST_WALLS)
+    {
+        *lost = true;
+        var farthest = -1;
+        var far = toSegment(p, a, b);
+        for (var k = 0; k < *found; k++)
+        {
+            let d = toSegment(p, vec2f(near[i].w[4 * k], near[i].w[4 * k + 1]),
+                              vec2f(near[i].w[4 * k + 2], near[i].w[4 * k + 3]));
+            if (d > far)
+            {
+                far = d;
+                farthest = k;
+            }
+        }
+        if (farthest < 0) { return; }
+        near[i].w[4 * farthest] = a.x;
+        near[i].w[4 * farthest + 1] = a.y;
+        near[i].w[4 * farthest + 2] = b.x;
+        near[i].w[4 * farthest + 3] = b.y;
+        return;
+    }
+    near[i].w[4 * *found] = a.x;
+    near[i].w[4 * *found + 1] = a.y;
+    near[i].w[4 * *found + 2] = b.x;
+    near[i].w[4 * *found + 3] = b.y;
+    *found += 1;
+}
+
+// SurfaceParticleSpace::wallsNear, into near[i].
+fn gatherWalls(i: i32, reach: f32)
+{
+    let cell = particles[i].cell;
+    let p = at(i);
+    near[i].cell = cell;
+    var found = 0;
+    var lost = false;
+    var qt: array<i32, WALL_QUEUE>;
+    var qm: array<vec4f, WALL_QUEUE>; // each one's turn (c, s) and shift into p's chart
+    var head = 0;
+    var tail = 0;
+    qt[tail] = cell;
+    qm[tail] = vec4f(1.0, 0.0, 0.0, 0.0);
+    tail++;
+    while (head < tail)
+    {
+        let t = qt[head];
+        let m = qm[head];
+        head++;
+        for (var w = wallStart[t]; w < wallStart[t + 1]; w++)
+        {
+            let wa = corner(t, 1) * walls[w].ax + corner(t, 2) * walls[w].ay;
+            let wb = corner(t, 1) * walls[w].bx + corner(t, 2) * walls[w].by;
+            let a = vec2f(m.x * wa.x - m.y * wa.y, m.y * wa.x + m.x * wa.y) + m.zw;
+            let b = vec2f(m.x * wb.x - m.y * wb.y, m.y * wb.x + m.x * wb.y) + m.zw;
+            if (toSegment(p, a, b) <= reach) { keepWall(i, p, &found, &lost, a, b); }
+        }
+        for (var k = 0; k < 3 && tail < WALL_QUEUE; k++)
+        {
+            let nb = cells[t].neighbours[k];
+            let ka = corner(t, k);
+            let kb = corner(t, (k + 1) % 3);
+            let a = vec2f(m.x * ka.x - m.y * ka.y, m.y * ka.x + m.x * ka.y) + m.zw;
+            let b = vec2f(m.x * kb.x - m.y * kb.y, m.y * kb.x + m.x * kb.y) + m.zw;
+            if (nb < 0 || cells[t].twin[k] < 0)
+            {
+                if (toSegment(p, a, b) <= reach) { keepWall(i, p, &found, &lost, a, b); } // the open edge: a wall
+                continue;
+            }
+            var seen = false;
+            for (var q = 0; q < tail && !seen; q++) { seen = qt[q] == nb; }
+            if (seen || toSegment(p, a, b) > reach) { continue; }
+            let c = cells[t].turnCos[k];
+            let s = cells[t].turnSin[k];
+            let sh = sideShift(t, k);
+            let back = vec2f(-(c * sh.x + s * sh.y), -(-s * sh.x + c * sh.y));
+            qt[tail] = nb;
+            qm[tail] = vec4f(m.x * c + m.y * s, m.y * c - m.x * s,
+                             vec2f(m.x * back.x - m.y * back.y, m.y * back.x + m.x * back.y) + m.zw);
+            tail++;
+            if (tail == WALL_QUEUE) { lost = true; }
+        }
+    }
+    near[i].count = found;
+    if (lost) { atomicAdd(&flags.lostWalls, 1u); }
+}
+
+// ParticleWorld::meet.
+fn meets(i: i32, j: i32) -> bool
+{
+    if ((particles[i].mask & particles[j].category) == 0u || (particles[j].mask & particles[i].category) == 0u)
+    {
+        return false;
+    }
+    let bi = particles[i].body;
+    let bj = particles[j].body;
+    if (bi != bj)
+    {
+        let lo = min(bi, bj);
+        let hi = max(bi, bj);
+        for (var k = 0; k < uni.apartCount; k++)
+        {
+            if (meet[uni.meetApart + 2 * k] == lo && meet[uni.meetApart + 2 * k + 1] == hi) { return false; }
+        }
+        return true;
+    }
+    if (bi >= 0 && bi < uni.bodyCount && meet[uni.meetSelf + bi] == 0) { return false; }
+    // Joined by a distance: not, unless it broke.
+    for (var k = meet[uni.meetJoined + i]; k < meet[uni.meetJoined + i + 1]; k++)
+    {
+        if (meet[uni.meetList + 2 * k] == j &&
+            constraintWords[meet[uni.meetList + 2 * k + 1] * CONSTRAINT_WORDS + BROKEN_WORD] == 0u)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A particle's motion in a substep (ParticleWorld::moveParticles).
+fn moveOne(i: i32)
+{
+    if (particles[i].inverseMass <= 0.0)
+    {
+        particles[i].vx = 0.0;
+        particles[i].vy = 0.0;
+        return;
+    }
+    var velocity = velocityOf(i) * exp(-particles[i].drag * uni.h);
+    var cell = particles[i].cell;
+    var p = at(i);
+    go(&cell, &p, velocity * uni.h, &velocity);
+    store(i, cell, p, velocity);
+}
+)";
+
+// The step's start: the fastest speed, the buckets' counts cleared.
+const std::string PREPARE_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i == 0) { atomicStore(&requests.requested, 0u); }
+    if (i >= uni.count) { return; }
+    for (var b = i; b < uni.buckets; b += uni.count) { atomicStore(&grid[b], 0); }
+    atomicMax(&flags.fastestBits, bitcast<u32>(length(velocityOf(i))));
+}
+)";
+
+const std::string COUNT_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i < uni.count) { atomicAdd(&grid[bucketOf(cubeOf(i))], 1); }
+}
+)";
+
+const std::string SCAN_MAIN = R"(
+const SCAN_THREADS: i32 = 256;
+var<workgroup> sums: array<i32, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_id) lid: vec3u)
+{
+    let t = i32(lid.x);
+    let chunk = uni.buckets / SCAN_THREADS;
+    let base = t * chunk;
+    var own = 0;
+    for (var k = 0; k < chunk; k++) { own += atomicLoad(&grid[base + k]); }
+    sums[t] = own;
+    workgroupBarrier();
+    for (var offset = 1; offset < SCAN_THREADS; offset *= 2)
+    {
+        var before = 0;
+        if (t >= offset) { before = sums[t - offset]; }
+        workgroupBarrier();
+        sums[t] += before;
+        workgroupBarrier();
+    }
+    var running = sums[t] - own;
+    for (var k = 0; k < chunk; k++)
+    {
+        atomicStore(&grid[startAt() + base + k], running);
+        atomicStore(&grid[cursorAt() + base + k], running);
+        running += atomicLoad(&grid[base + k]);
+    }
+    if (t == SCAN_THREADS - 1) { atomicStore(&grid[startAt() + uni.buckets], sums[SCAN_THREADS - 1]); }
+}
+)";
+
+const std::string FILING_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i < uni.count)
+    {
+        let slot = atomicAdd(&grid[cursorAt() + bucketOf(cubeOf(i))], 1);
+        atomicStore(&grid[filedAt() + slot], i);
+    }
+}
+)";
+
+// Each particle's neighbours within reach, in index order, the nearest kept
+// when there are too many; the links kept for those still near.
+const std::string GATHER_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i >= uni.count) { return; }
+    let m = margin();
+    let cube = cubeSize();
+    let here = position(particles[i].cell, at(i));
+    let before = neighbours[i].count;
+    var was: array<i32, MOST_NEIGHBOURS>;
+    for (var k = 0; k < before; k++) { was[k] = neighbours[i].j[k]; }
+    let own = vec3i(floor(here / cube));
+    var found = 0;
+    var lost = false;
+    var gap: array<f32, MOST_NEIGHBOURS>;
+    for (var dx = -1; dx <= 1; dx++)
+    {
+        for (var dy = -1; dy <= 1; dy++)
+        {
+            for (var dz = -1; dz <= 1; dz++)
+            {
+                let c = own + vec3i(dx, dy, dz);
+                let b = bucketOf(c);
+                let end = atomicLoad(&grid[startAt() + b + 1]);
+                for (var k = atomicLoad(&grid[startAt() + b]); k < end; k++)
+                {
+                    let j = atomicLoad(&grid[filedAt() + k]);
+                    if (j == i || particles[i].inverseMass + particles[j].inverseMass <= 0.0) { continue; }
+                    let there = position(particles[j].cell, at(j));
+                    if (any(vec3i(floor(there / cube)) != c) || !meets(i, j)) { continue; }
+                    let reach = particles[i].radius + particles[j].radius + 2.0 * m;
+                    let d = there - here;
+                    if (d.x * d.x + d.y * d.y + d.z * d.z >= reach * reach) { continue; }
+                    let g = length(d) - particles[i].radius - particles[j].radius;
+                    if (found == MOST_NEIGHBOURS)
+                    {
+                        lost = true;
+                        var farthest = 0;
+                        for (var q = 1; q < found; q++)
+                        {
+                            if (gap[q] > gap[farthest]) { farthest = q; }
+                        }
+                        if (g >= gap[farthest]) { continue; }
+                        for (var q = farthest; q + 1 < found; q++)
+                        {
+                            neighbours[i].j[q] = neighbours[i].j[q + 1];
+                            gap[q] = gap[q + 1];
+                        }
+                        found--;
+                    }
+                    var slot = found;
+                    found++;
+                    while (slot > 0 && neighbours[i].j[slot - 1] > j)
+                    {
+                        neighbours[i].j[slot] = neighbours[i].j[slot - 1];
+                        gap[slot] = gap[slot - 1];
+                        slot--;
+                    }
+                    neighbours[i].j[slot] = j;
+                    gap[slot] = g;
+                }
+            }
+        }
+    }
+    neighbours[i].count = found;
+    var old: array<Link, MOST_NEIGHBOURS>;
+    for (var k = 0; k < before; k++) { old[k] = neighbours[i].link[k]; }
+    var o = 0;
+    for (var k = 0; k < found; k++)
+    {
+        let j = neighbours[i].j[k];
+        while (o < before && was[o] < j) { o++; }
+        if (o < before && was[o] == j) { neighbours[i].link[k] = old[o]; }
+        else { neighbours[i].link[k].fromT = -1; }
+    }
+    if (lost) { atomicAdd(&flags.lostNeighbours, 1u); }
+}
+)";
+
+const std::string GATHER_WALLS_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i >= uni.count) { return; }
+    if (particles[i].inverseMass > 0.0 && (particles[i].mask & WALLS_BIT) != 0u)
+    {
+        gatherWalls(i, particles[i].radius + margin());
+    }
+    else
+    {
+        near[i].cell = particles[i].cell;
+        near[i].count = 0;
+    }
+}
+)";
+
+const std::string MOVE_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i < uni.count) { moveOne(i); }
+}
+)";
+
+// The constraints (ParticleWorld::solve and what it calls), a workgroup a
+// batch; the slots' helpers (CELL, AT, ...) put in before this.
+const std::string JOINS_LIBRARY = R"(
+struct Constraint
+{
+    kind: i32,
+    a: i32, b: i32, c: i32,
+    rest: f32, compliance: f32,
+    targetCell: i32,
+    tx: f32, ty: f32,
+    last: f32, damping: f32, shape: f32, limit: f32,
+    broken: atomic<u32>,
+    force: f32,
+    link: array<Link, 2>,
+}
+struct Breaking
+{
+    stretch: f32, bend: f32, energy: f32,
+}
+@group(0) @binding(2) var<storage, read_write> constraints: array<Constraint>;
+@group(0) @binding(3) var<storage, read> order: array<i32>;
+@group(0) @binding(4) var<storage, read> breaking: array<Breaking>;
+@group(0) @binding(7) var<storage, read> batches: array<i32>; // per batch, per colour: start, count
+
+const DISTANCE: i32 = 1;
+const ANGLE: i32 = 2;
+const PIN: i32 = 3;
+const PI: f32 = 3.14159265359;
+const HALF_PI: f32 = 1.57079632679;
+const COMPRESSION: f32 = 3.0;
+
+fn shiftSlot(i: i32, v: vec2f)
+{
+    if (v.x == 0.0 && v.y == 0.0) { return; }
+    var velocity = VELOCITY(i) + v * (1.0 / uni.h);
+    var cell = CELL(i);
+    var p = AT(i);
+    go(&cell, &p, v, &velocity);
+    put(i, cell, p, velocity);
+}
+
+fn breakingOf(body: i32) -> Breaking
+{
+    if (body >= 0 && body < uni.bodyCount) { return breaking[body]; }
+    return Breaking(0.0, 0.0, 0.0);
+}
+
+// fastAtan2 (core/fast_math.hpp).
+fn atanUnit(x: f32) -> f32
+{
+    let z = x * x;
+    return x * (9.999993356e-01 +
+                z * (-3.332986080e-01 +
+                     z * (1.994656576e-01 +
+                          z * (-1.390862983e-01 +
+                               z * (9.642197571e-02 +
+                                    z * (-5.591232568e-02 + z * (2.186295495e-02 + z * -4.054565965e-03)))))));
+}
+fn fastAtan2(y: f32, x: f32) -> f32
+{
+    let ax = abs(x);
+    let ay = abs(y);
+    let hi = max(ax, ay);
+    if (hi == 0.0) { return 0.0; }
+    let r = atanUnit(min(ax, ay) / hi);
+    let a = select(r, HALF_PI - r, ay > ax);
+    let b = select(a, PI - a, x < 0.0);
+    if (y < 0.0 || (y == 0.0 && 1.0 / y < 0.0)) { return -b; }
+    return b;
+}
+
+// ParticleWorld::towards through constraint ci's link li (see the GLSL: a
+// measure by the 3D offset never breaks a join, and one plainly wrong
+// leaves it alone that substep).
+var<private> measuredFar: bool = false;
+const FAR_TRUST: f32 = 0.05;
+const FAR_TURN: f32 = 0.1;
+fn towards(ci: i32, li: i32, cellA: i32, a: vec2f, cellB: i32, b: vec2f, turn: ptr<function, vec2f>) -> vec2f
+{
+    *turn = vec2f(1.0, 0.0);
+    if (cellA == cellB) { return b - a; }
+    let l = constraints[ci].link[li];
+    measuredFar = measuredFar || (l.kind == FAR && l.fromT < 0);
+    return via(l, cellA, a, cellB, b, turn);
+}
+
+// Constraint ci's links brought up to date for its particles' cells now.
+fn links(ci: i32, first: vec2i, second: vec2i)
+{
+    for (var li = 0; li < 2; li++)
+    {
+        let pair = select(second, first, li == 0);
+        if (pair.x < 0 || pair.x == pair.y) { continue; }
+        let l = constraints[ci].link[li];
+        if (l.fromT != pair.x || l.to != pair.y) { constraints[ci].link[li] = makeLink(pair.x, pair.y); }
+    }
+}
+
+// Constraint ci broken (ParticleWorld::breakApart, done here).
+fn markBroken(ci: i32)
+{
+    atomicStore(&constraints[ci].broken, 1u);
+    let q = atomicAdd(&flags.broke, 1u);
+    if (q < u32(MOST_BREAKS)) { flags.breaks[q] = u32(ci); }
+    if (constraints[ci].kind == DISTANCE)
+    {
+        for (var r = order[uni.restsAt + ci]; r < order[uni.restsAt + ci + 1]; r++)
+        {
+            var swapped = atomicCompareExchangeWeak(&constraints[order[r]].broken, 0u, 2u);
+            while (!swapped.exchanged && swapped.old_value == 0u)
+            {
+                swapped = atomicCompareExchangeWeak(&constraints[order[r]].broken, 0u, 2u);
+            }
+        }
+    }
+}
+
+// A break's cost, taken from the motion of the particles it held beside
+// their shared motion.
+fn pay(cost: f32, p0: i32, p1: i32, same1: bool, t1: vec2f, p2: i32, same2: bool, t2: vec2f)
+{
+    if (cost <= 0.0) { return; }
+    let held = array<i32, 3>(p0, p1, p2);
+    var seen: array<vec2f, 3>;
+    var mass: array<f32, 3>;
+    var total = 0.0;
+    var momentum = vec2f(0.0);
+    for (var k = 0; k < 3; k++)
+    {
+        seen[k] = vec2f(0.0);
+        mass[k] = 0.0;
+        if (held[k] >= 0 && W(held[k]) > 0.0) { mass[k] = 1.0 / W(held[k]); }
+        if (mass[k] == 0.0) { continue; }
+        let v = VELOCITY(held[k]);
+        if (k == 0) { seen[k] = v; }
+        else if (k == 1) { seen[k] = turnBack(v, t1, same1); }
+        else { seen[k] = turnBack(v, t2, same2); }
+        total += mass[k];
+        momentum += seen[k] * mass[k];
+    }
+    if (total <= 0.0) { return; }
+    let together = momentum * (1.0 / total);
+    var energy = 0.0;
+    for (var k = 0; k < 3; k++) { energy += 0.5 * mass[k] * dot(seen[k] - together, seen[k] - together); }
+    var keep = 0.0;
+    if (energy > 0.0) { keep = sqrt(max(0.0, energy - cost) / energy); }
+    for (var k = 0; k < 3; k++)
+    {
+        if (mass[k] > 0.0)
+        {
+            var v = together + (seen[k] - together) * keep;
+            if (k == 1) { v = turnBy(v, t1, same1); }
+            else if (k == 2) { v = turnBy(v, t2, same2); }
+            put(held[k], CELL(held[k]), AT(held[k]), v);
+        }
+    }
+}
+
+fn solveDistance(ci: i32, a: i32, b: i32)
+{
+    let wa = W(a);
+    let wb = W(b);
+    let alpha = constraints[ci].compliance / (uni.h * uni.h);
+    if (wa + wb + alpha <= 0.0) { return; }
+    var turn: vec2f;
+    let same = CELL(a) == CELL(b);
+    measuredFar = false;
+    let ab = towards(ci, 0, CELL(a), AT(a), CELL(b), AT(b), &turn);
+    let len = sqrt(ab.x * ab.x + ab.y * ab.y);
+    let rest = constraints[ci].rest;
+    let stretch = breakingOf(BODY(a)).stretch;
+    if (len < 1e-6 || (measuredFar && abs(len - rest) > FAR_TRUST * rest)) { return; }
+    var breaks = false;
+    if (stretch > 0.0 && rest > 0.0 && !measuredFar)
+    {
+        let strain = (len - rest) / rest;
+        breaks = select(-strain / (COMPRESSION * stretch), strain / stretch, strain > 0.0) > 1.0;
+        if (breaks) { markBroken(ci); }
+    }
+    let lambda = -(len - rest) / (wa + wb + alpha);
+    constraints[ci].force = abs(lambda) / (uni.h * uni.h);
+    let nA = ab * (1.0 / len);
+    let nB = turnBy(nA, turn, same);
+    shiftSlot(a, nA * (-wa * lambda));
+    shiftSlot(b, nB * (wb * lambda));
+    if (breaks) { pay(breakingOf(BODY(a)).energy, a, b, same, turn, -1, true, vec2f(1.0, 0.0)); }
+}
+
+fn solveAngle(ci: i32, i: i32, j: i32, k: i32)
+{
+    var toI: vec2f;
+    var toK: vec2f;
+    let sameI = CELL(i) == CELL(j);
+    let sameK = CELL(k) == CELL(j);
+    measuredFar = false;
+    let u = towards(ci, 0, CELL(j), AT(j), CELL(i), AT(i), &toI);
+    let w = towards(ci, 1, CELL(j), AT(j), CELL(k), AT(k), &toK);
+    let uu = u.x * u.x + u.y * u.y;
+    let ww = w.x * w.x + w.y * w.y;
+    if (uu < 1e-10 || ww < 1e-10) { return; }
+    var last = constraints[ci].last;
+    var turned = fastAtan2(cross2(u, w), dot(u, w)) - last;
+    if (turned > PI) { turned -= 2.0 * PI; }
+    else if (turned < -PI) { turned -= -2.0 * PI; }
+    if (measuredFar && abs(turned) > FAR_TURN) { return; }
+    last += turned;
+    constraints[ci].last = last;
+    let error = last - constraints[ci].rest;
+    let bend = breakingOf(BODY(j)).bend;
+    let breaks = bend > 0.0 && abs(error) > bend && !measuredFar;
+    if (breaks) { markBroken(ci); }
+    let gi = perp(u) * (-1.0 / uu);
+    let gk = perp(w) * (1.0 / ww);
+    let gj = (gi + gk) * -1.0;
+    let wi = W(i);
+    let wj = W(j);
+    let wk = W(k);
+    let compliance = constraints[ci].compliance;
+    let damping = constraints[ci].damping;
+    let stiff = wi * dot(gi, gi) + wj * dot(gj, gj) + wk * dot(gk, gk);
+    let denominator = stiff + compliance / (uni.h * uni.h);
+    if (denominator <= 0.0) { return; }
+    var lambda: f32;
+    if (damping > 0.0 && compliance > 0.0)
+    {
+        let rate = dot(gi, turnBack(VELOCITY(i), toI, sameI)) + dot(gj, VELOCITY(j)) +
+                   dot(gk, turnBack(VELOCITY(k), toK, sameK));
+        let gamma = compliance * damping / uni.h;
+        lambda = -(error + gamma * uni.h * rate) /
+                 ((1.0 + gamma) * (denominator - compliance / (uni.h * uni.h)) + compliance / (uni.h * uni.h));
+    }
+    else { lambda = -error / denominator; }
+    let limit = constraints[ci].limit;
+    if (limit > 0.0)
+    {
+        let t = last + lambda * stiff - constraints[ci].shape;
+        var over = 0.0;
+        if (t > limit) { over = t - limit; }
+        else if (t < -limit) { over = t + limit; }
+        if (over != 0.0 && stiff > 0.0) { lambda -= over / stiff; }
+    }
+    shiftSlot(i, turnBy(gi * (wi * lambda), toI, sameI));
+    shiftSlot(k, turnBy(gk * (wk * lambda), toK, sameK));
+    shiftSlot(j, gj * (wj * lambda));
+    if (breaks) { pay(breakingOf(BODY(i)).energy, j, i, sameI, toI, k, sameK, toK); }
+}
+
+fn solvePin(ci: i32, a: i32)
+{
+    let wa = W(a);
+    if (wa <= 0.0) { return; }
+    var turn: vec2f;
+    let toTarget = towards(ci, 0, CELL(a), AT(a), constraints[ci].targetCell,
+                           vec2f(constraints[ci].tx, constraints[ci].ty), &turn);
+    let dist = sqrt(toTarget.x * toTarget.x + toTarget.y * toTarget.y);
+    if (dist < 1e-6) { return; }
+    let lambda = -dist / (wa + constraints[ci].compliance / (uni.h * uni.h));
+    shiftSlot(a, toTarget * (-wa * lambda / dist));
+}
+
+// A colour's constraints, a thread each.
+fn solveColour(batch: i32, colour: i32, me: i32)
+{
+    let entry = 2 * (batch * uni.colourCount + colour);
+    let start = batches[entry];
+    let count = batches[entry + 1];
+    for (var t = me; t < count; t += JOIN_THREADS)
+    {
+        let ci = order[start + t];
+        if (atomicLoad(&constraints[ci].broken) != 0u) { continue; } // broken, or gone with its arm
+        let kind = constraints[ci].kind;
+        let slot = uni.slotsAt + 3 * (start + t);
+        let a = order[slot];
+        let b = order[slot + 1];
+        let c = order[slot + 2];
+        if (kind == DISTANCE) { links(ci, vec2i(CELL(a), CELL(b)), vec2i(-1)); }
+        else if (kind == ANGLE) { links(ci, vec2i(CELL(b), CELL(a)), vec2i(CELL(b), CELL(c))); }
+        else if (kind == PIN) { links(ci, vec2i(CELL(a), constraints[ci].targetCell), vec2i(-1)); }
+        if (kind == DISTANCE) { solveDistance(ci, a, b); }
+        else if (kind == ANGLE) { solveAngle(ci, a, b, c); }
+        else if (kind == PIN) { solvePin(ci, a); }
+    }
+}
+)";
+
+// The slots in the workgroup's shared memory.
+const std::string JOINS_SHARED = R"(
+var<workgroup> sCell: array<i32, MOST_SHARED>;
+var<workgroup> sAt: array<vec2f, MOST_SHARED>;
+var<workgroup> sVelocity: array<vec2f, MOST_SHARED>;
+var<workgroup> sMass: array<f32, MOST_SHARED>; // 1 / mass
+var<workgroup> sBody: array<i32, MOST_SHARED>;
+fn CELL(i: i32) -> i32 { return sCell[i]; }
+fn AT(i: i32) -> vec2f { return sAt[i]; }
+fn VELOCITY(i: i32) -> vec2f { return sVelocity[i]; }
+fn W(i: i32) -> f32 { return sMass[i]; }
+fn BODY(i: i32) -> i32 { return sBody[i]; }
+fn put(i: i32, cell: i32, p: vec2f, velocity: vec2f)
+{
+    sCell[i] = cell;
+    sAt[i] = p;
+    sVelocity[i] = velocity;
+}
+@compute @workgroup_size(JOIN_THREADS)
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u)
+{
+    let batch = uni.firstBatch + i32(wid.x);
+    let me = i32(lid.x);
+    let first = order[uni.rangesAt + 2 * batch];
+    let held = order[uni.rangesAt + 2 * batch + 1];
+    for (var t = me; t < held; t += JOIN_THREADS)
+    {
+        let g = order[uni.listAt + first + t];
+        put(t, particles[g].cell, at(g), velocityOf(g));
+        sMass[t] = particles[g].inverseMass;
+        sBody[t] = particles[g].body;
+    }
+    workgroupBarrier();
+    for (var colour = 0; colour < uni.colourCount; colour++)
+    {
+        solveColour(batch, colour, me);
+        workgroupBarrier();
+    }
+    for (var t = me; t < held; t += JOIN_THREADS) { store(order[uni.listAt + first + t], sCell[t], sAt[t], sVelocity[t]); }
+}
+)";
+
+// The slots the particles' indices (a batch too big for shared memory).
+const std::string JOINS_BIG = R"(
+fn CELL(i: i32) -> i32 { return particles[i].cell; }
+fn AT(i: i32) -> vec2f { return at(i); }
+fn VELOCITY(i: i32) -> vec2f { return velocityOf(i); }
+fn W(i: i32) -> f32 { return particles[i].inverseMass; }
+fn BODY(i: i32) -> i32 { return particles[i].body; }
+fn put(i: i32, cell: i32, p: vec2f, velocity: vec2f) { store(i, cell, p, velocity); }
+@compute @workgroup_size(JOIN_THREADS)
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u)
+{
+    let batch = uni.firstBatch + i32(wid.x);
+    let me = i32(lid.x);
+    for (var colour = 0; colour < uni.colourCount; colour++)
+    {
+        solveColour(batch, colour, me);
+        storageBarrier();
+    }
+}
+)";
+
+// ParticleWorld::collideWalls: a thread a particle; its touches kept.
+const std::string WALLS_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i >= uni.count) { return; }
+    touches[i].count = 0;
+    if (particles[i].inverseMass <= 0.0 || (particles[i].mask & WALLS_BIT) == 0u) { return; }
+    if (near[i].cell != particles[i].cell) { gatherWalls(i, particles[i].radius + margin()); } // another chart: ask again
+    let radius = particles[i].radius;
+    var touched = 0;
+    for (var w = 0; w < near[i].count; w++)
+    {
+        let a = vec2f(near[i].w[4 * w], near[i].w[4 * w + 1]);
+        let b = vec2f(near[i].w[4 * w + 2], near[i].w[4 * w + 3]);
+        let p = at(i);
+        let away = p - closest(p, a, b);
+        let dist = length(away);
+        if (dist >= radius) { continue; }
+        var normal: vec2f;
+        if (dist > 1e-6) { normal = away * (1.0 / dist); }
+        else
+        {
+            // On the wall itself: out along its normal, the side it came from.
+            let side = perp(b - a);
+            let len = length(side);
+            normal = vec2f(0.0);
+            if (len > 0.0) { normal = side / len; }
+            if (dot(normal, velocityOf(i)) > 0.0) { normal = normal * -1.0; }
+        }
+        let push = radius - dist;
+        let speedBefore = dot(normal, velocityOf(i));
+        place(i, normal * push);
+        let moved = velocityOf(i) * uni.h;
+        let slide = moved - normal * dot(moved, normal);
+        let slideLength = length(slide);
+        if (slideLength > 1e-7) { shift(i, slide * (-min(1.0, uni.friction * push / slideLength))); }
+        if (touched < MOST_TOUCHES)
+        {
+            touches[i].cell[touched] = particles[i].cell;
+            touches[i].nx[touched] = normal.x;
+            touches[i].ny[touched] = normal.y;
+            touches[i].before[touched] = speedBefore;
+            touched++;
+        }
+        else { atomicAdd(&flags.lostTouches, 1u); }
+    }
+    touches[i].count = touched;
+}
+)";
+
+// ParticleWorld::collideParticles, a thread a particle, summed.
+const std::string CONTACTS_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i >= uni.count) { return; }
+    var push = vec2f(0.0);
+    var dv = vec2f(0.0);
+    let cellA = particles[i].cell;
+    let a = at(i);
+    let va = velocityOf(i);
+    let wa = particles[i].inverseMass;
+    for (var k = 0; k < neighbours[i].count; k++)
+    {
+        let j = neighbours[i].j[k];
+        let reach = particles[i].radius + particles[j].radius;
+        let wb = particles[j].inverseMass;
+        var turn = vec2f(1.0, 0.0);
+        let cellB = particles[j].cell;
+        var ab: vec2f;
+        if (cellA == cellB) { ab = at(j) - a; }
+        else
+        {
+            var l = neighbours[i].link[k];
+            if (l.fromT != cellA || l.to != cellB)
+            {
+                l = makeLink(cellA, cellB);
+                neighbours[i].link[k] = l;
+            }
+            ab = via(l, cellA, a, cellB, at(j), &turn);
+        }
+        let dist = length(ab);
+        if (dist >= reach || dist < 1e-6) { continue; }
+        let nA = ab * (1.0 / dist);
+        let overlap = (reach - dist) / (wa + wb);
+        let nB = turnBy(nA, turn, cellA == cellB);
+        push += nA * (-wa * overlap);
+        let closing = dot(va, nA) - dot(velocityOf(j), nB);
+        if (closing > 0.0) { dv -= nA * (closing * wa / (wa + wb)); }
+    }
+    deltas[i] = vec4f(push, dv);
+}
+)";
+
+// The substep's end: the contacts' sums, the bounce, then (moveAfter) the
+// next substep's motion.
+const std::string SETTLE_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let i = i32(gid.x);
+    if (i >= uni.count) { return; }
+    let d = deltas[i];
+    particles[i].vx += d.z;
+    particles[i].vy += d.w;
+    place(i, d.xy);
+    let SLOW = 2.0; // units/s
+    for (var t = 0; t < touches[i].count; t++)
+    {
+        if (particles[i].cell != touches[i].cell[t]) { continue; }
+        let normal = vec2f(touches[i].nx[t], touches[i].ny[t]);
+        var velocity = velocityOf(i);
+        let now = dot(velocity, normal);
+        let before = touches[i].before[t];
+        var wanted = max(now, 0.0);
+        if (before < -SLOW) { wanted = -uni.restitution * before; }
+        velocity += normal * (wanted - now);
+        particles[i].vx = velocity.x;
+        particles[i].vy = velocity.y;
+    }
+    if (uni.moveAfter != 0) { moveOne(i); }
+}
+)";
+
+// The search pass: a thread a request (SurfaceParticleSpace::unfold).
+const std::string SEARCH_MAIN = R"(
+const SHORT: i32 = 96;
+const SHORT_SEEN: i32 = 128;
+fn laidAlong(fromT: i32, steps: i32, way: ptr<function, array<i32, 64>>, triangleOf: ptr<function, array<i32, 96>>, inScratch: bool, base: i32) -> Laid
+{
+    var u = Laid(fromT, 1.0, 0.0, vec2f(0.0));
+    for (var w = steps - 1; w >= 0; w--)
+    {
+        var t: i32;
+        if (inScratch) { t = scratch[base + 2 * ((*way)[w] / 4)]; }
+        else { t = (*triangleOf)[(*way)[w] / 4]; }
+        let k = (*way)[w] % 4;
+        let c = cells[t].turnCos[k];
+        let sn = cells[t].turnSin[k];
+        let sh = sideShift(t, k);
+        var next: Laid;
+        next.triangle = cells[t].neighbours[k];
+        next.c = u.c * c + u.s * sn;
+        next.s = u.s * c - u.c * sn;
+        let back = vec2f(-(c * sh.x + sn * sh.y), -(-sn * sh.x + c * sh.y));
+        next.shift = vec2f(u.c * back.x - u.s * back.y, u.s * back.x + u.c * back.y) + u.shift;
+        u = next;
+    }
+    return u;
+}
+
+// The short search, its queue in the thread's own memory: 0 reached, 1 not
+// reached, 2 ran out of room.
+fn searchShort(fromT: i32, to: i32, found: ptr<function, Laid>) -> i32
+{
+    var triangle: array<i32, 96>;
+    var cameBy: array<i32, 96>;
+    var seenSet: array<i32, 128>;
+    for (var q = 0; q < SHORT_SEEN; q++) { seenSet[q] = -1; }
+    seenSet[i32((u32(fromT) * 2654435761u) & u32(SHORT_SEEN - 1))] = fromT;
+    var size = 1;
+    triangle[0] = fromT;
+    cameBy[0] = -1;
+    var reached = -1;
+    var lastSide = 0;
+    for (var head = 0; head < size && reached < 0; head++)
+    {
+        let t = triangle[head];
+        for (var k = 0; k < 3; k++)
+        {
+            let nb = cells[t].neighbours[k];
+            if (nb < 0 || cells[t].twin[k] < 0) { continue; }
+            var hh = u32(nb) * 2654435761u;
+            loop
+            {
+                let q = i32(hh & u32(SHORT_SEEN - 1));
+                if (seenSet[q] != -1 && seenSet[q] != nb) { hh++; }
+                else { break; }
+            }
+            let q = i32(hh & u32(SHORT_SEEN - 1));
+            if (seenSet[q] == nb) { continue; }
+            seenSet[q] = nb;
+            if (nb == to)
+            {
+                reached = head;
+                lastSide = k;
+                break;
+            }
+            if (size == SHORT) { return 2; }
+            triangle[size] = nb;
+            cameBy[size] = head * 4 + k;
+            size++;
+        }
+    }
+    if (reached < 0) { return 1; }
+    var way: array<i32, 64>;
+    var steps = 0;
+    way[steps] = reached * 4 + lastSide;
+    steps++;
+    for (var e = reached; cameBy[e] >= 0; e = cameBy[e] / 4)
+    {
+        way[steps] = cameBy[e];
+        steps++;
+    }
+    *found = laidAlong(fromT, steps, &way, &triangle, false, 0);
+    return 0;
+}
+
+// The long search, in this thread's stretch of the scratch buffer.
+const SEEN: i32 = 2 * UNFOLD_MOST;
+const STRETCH: i32 = 2 * UNFOLD_MOST + 2 * SEEN + 1;
+fn seenBefore(table: i32, stamp: i32, nb: i32) -> bool
+{
+    var hh = u32(nb) * 2654435761u;
+    var seen = false;
+    loop
+    {
+        let slot = table + 2 * i32(hh & u32(SEEN - 1));
+        if (scratch[slot + 1] != stamp)
+        {
+            scratch[slot] = nb;
+            scratch[slot + 1] = stamp;
+            break;
+        }
+        if (scratch[slot] == nb)
+        {
+            seen = true;
+            break;
+        }
+        hh++;
+    }
+    return seen;
+}
+fn searchLong(thread: i32, fromT: i32, to: i32, found: ptr<function, Laid>) -> bool
+{
+    let base = thread * STRETCH;
+    let table = base + 2 * UNFOLD_MOST;
+    let stamp = scratch[base + STRETCH - 1] + 1;
+    scratch[base + STRETCH - 1] = stamp;
+    var size = 1;
+    scratch[base] = fromT;
+    scratch[base + 1] = -1;
+    seenBefore(table, stamp, fromT);
+    var reached = -1;
+    var lastSide = 0;
+    for (var head = 0; head < size && size < UNFOLD_MOST && reached < 0; head++)
+    {
+        let t = scratch[base + 2 * head];
+        for (var k = 0; k < 3; k++)
+        {
+            let nb = cells[t].neighbours[k];
+            if (nb < 0 || cells[t].twin[k] < 0) { continue; }
+            if (seenBefore(table, stamp, nb)) { continue; }
+            if (nb == to)
+            {
+                reached = head;
+                lastSide = k;
+                break;
+            }
+            if (size < UNFOLD_MOST)
+            {
+                scratch[base + 2 * size] = nb;
+                scratch[base + 2 * size + 1] = head * 4 + k;
+                size++;
+            }
+        }
+    }
+    if (reached < 0) { return false; }
+    var way: array<i32, 64>;
+    var steps = 0;
+    way[steps] = reached * 4 + lastSide;
+    steps++;
+    for (var e = reached; scratch[base + 2 * e + 1] >= 0; e = scratch[base + 2 * e + 1] / 4)
+    {
+        if (steps == 64) { return false; }
+        way[steps] = scratch[base + 2 * e + 1];
+        steps++;
+    }
+    var none: array<i32, 96>;
+    *found = laidAlong(fromT, steps, &way, &none, true, base);
+    return true;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let r = i32(gid.x);
+    if (r >= min(i32(atomicLoad(&requests.requested)), MOST_REQUESTS)) { return; }
+    let slot = requests.request[r].x;
+    let fromT = atomicLoad(&kept[slot].owner);
+    let to = kept[slot].to;
+    var found: Laid;
+    var result = searchShort(fromT, to, &found);
+    var reached = result == 0;
+    if (result == 2) { reached = searchLong(r, fromT, to, &found); }
+    if (!reached)
+    {
+        found = Laid(to, 0.0, 0.0, vec2f(0.0));
+        atomicAdd(&flags.lostLinks, 1u);
+    }
+    kept[slot].c = found.c;
+    kept[slot].s = found.s;
+    kept[slot].sx = found.shift.x;
+    kept[slot].sy = found.shift.y;
+    atomicStore(&kept[slot].ready, 1u);
+}
+)";
+
+// The world's bookkeeping of breaks given back (settle): words written,
+// a thread a patch.
+const std::string PATCH_MAIN = R"(
+@group(0) @binding(1) var<storage, read_write> particleWords: array<u32>;
+@group(0) @binding(2) var<storage, read_write> constraintWordsToWrite: array<u32>;
+@group(0) @binding(18) var<storage, read> patches: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let q = i32(gid.x);
+    if (q >= uni.patchCount) { return; }
+    let word = patches[2 * q];
+    let value = patches[2 * q + 1];
+    if ((word & 0x80000000u) != 0u) { constraintWordsToWrite[word & 0x7fffffffu] = value; }
+    else { particleWords[word] = value; }
+}
+)";
+
+// The grab's springs, a thread a spring, before the motion.
+const std::string SPRINGS_MAIN = R"(
+struct Spring
+{
+    particle: i32, cell: i32,
+    tx: f32, ty: f32, stiffness: f32, damping: f32, maxForce: f32, unused: f32,
+}
+@group(0) @binding(20) var<storage, read> springs: array<Spring>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let q = i32(gid.x);
+    if (q >= uni.springCount) { return; }
+    let i = springs[q].particle;
+    let w = particles[i].inverseMass;
+    if (w <= 0.0) { return; }
+    let cell = particles[i].cell;
+    let targetCell = springs[q].cell;
+    let p = at(i);
+    let goal = vec2f(springs[q].tx, springs[q].ty);
+    var turn: vec2f;
+    var way = goal - p;
+    if (cell != targetCell) { way = via(makeLink(cell, targetCell), cell, p, targetCell, goal, &turn); }
+    var velocity = velocityOf(i);
+    var force = way * springs[q].stiffness - velocity * springs[q].damping;
+    let size = length(force);
+    if (size > springs[q].maxForce) { force *= springs[q].maxForce / size; }
+    velocity += force * (w * uni.h);
+    particles[i].vx = velocity.x;
+    particles[i].vy = velocity.y;
+}
+)";
+
+// Each constraint's last turn gathered for the snapshot.
+const std::string LASTS_MAIN = R"(
+@group(0) @binding(19) var<storage, read_write> lastTurns: array<f32>;
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let k = i32(gid.x);
+    if (k < uni.constraintCount) { lastTurns[k] = bitcast<f32>(constraintWords[k * CONSTRAINT_WORDS + LAST_WORD]); }
+}
+)";
+} // namespace
+
+// ---------------------------------------------------------------------------
+// webGpuSource — see webgpu_device.hpp.
+// ---------------------------------------------------------------------------
+std::string webGpuSource(int program)
+{
+    using P = GpuPhysics::Program;
+    switch (program)
+    {
+    case P::MOVE: return LIBRARY + MOVE_MAIN;
+    case P::JOINS: return LIBRARY + JOINS_LIBRARY + JOINS_SHARED;
+    case P::JOINS_BIG: return LIBRARY + JOINS_LIBRARY + JOINS_BIG;
+    case P::WALLS: return LIBRARY + WALLS_MAIN;
+    case P::CONTACTS: return LIBRARY + CONTACTS_MAIN;
+    case P::SETTLE: return LIBRARY + SETTLE_MAIN;
+    case P::PREPARE: return LIBRARY + PREPARE_MAIN;
+    case P::COUNT: return LIBRARY + COUNT_MAIN;
+    case P::SCAN: return LIBRARY + SCAN_MAIN;
+    case P::FILING: return LIBRARY + FILING_MAIN;
+    case P::GATHER: return LIBRARY + GATHER_MAIN;
+    case P::GATHER_WALLS: return LIBRARY + GATHER_WALLS_MAIN;
+    case P::SEARCH: return LIBRARY + SEARCH_MAIN;
+    case P::PATCH: return LIBRARY + PATCH_MAIN;
+    case P::SPRINGS: return LIBRARY + SPRINGS_MAIN;
+    case P::LASTS: return LIBRARY + LASTS_MAIN;
+    default: return ""; // (the bodies drawn: OpenGL's only, for now)
+    }
+}
+
+} // namespace mobius
