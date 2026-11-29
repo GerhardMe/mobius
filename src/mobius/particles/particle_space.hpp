@@ -1,0 +1,227 @@
+#pragma once
+#include "mobius/core/space_point.hpp"
+#include "mobius/surface/surface.hpp"
+#include "mobius/surface/walls.hpp"
+#include <glm/vec3.hpp>
+#include <array>
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
+namespace mobius
+{
+// ---------------------------------------------------------------------------
+// The space particles live in (docs/CURVED_SPACE.md, stage E): what the
+// particle engine (ParticleWorld) asks of it, so one engine runs on the flat
+// level and on a map's surface. Every answer is local to a particle: in its
+// own cell's chart (SpacePoint), so a constraint is measured where its
+// particles are, and curvature bends what cannot keep its shape there.
+// ---------------------------------------------------------------------------
+
+// A wall near a particle: a segment in that particle's chart.
+struct NearWall
+{
+    Vec2 a, b;
+};
+
+// How one cell's chart lies in another's, kept by a join for its two
+// particles' cells (from: the particle it measures from; to: the other):
+// worked out again only when either particle is in another cell, so the
+// solver does not search the surface between two particles every substep.
+// Same: one cell. Side: to across one side of from (to's chart is from's
+// turned by (c, s), then moved by shift: the side's own numbers). Unfolded:
+// a point q of to's chart lies at (c, s) q + shift in from's. Far: neither
+// (the 3D offset, worked out each time).
+struct ChartLink
+{
+    enum Kind : int32_t
+    {
+        None,
+        Same,
+        Side,
+        Unfolded,
+        Far
+    };
+    Kind kind = None;
+    int from = -1, to = -1;
+    float c = 1.0f, s = 0.0f;
+    Vec2 shift = {0.0f, 0.0f};
+};
+
+// A triangle as the particles' surface holds it: its chart (Surface::Chart:
+// the corners, each side's turn and shift into the neighbour's chart and
+// its number there), its neighbours, its chart in 3D (corner 0, the x and y
+// axes) and 1 / the cross product of corners 1 and 2 (to tell a chart
+// point's corner weights). All in one record, of 4-byte numbers only, so
+// the mesh is one array: what the GPU will hold (plan, step 6), the CPU
+// reading the same.
+struct MeshCell
+{
+    std::array<Vec2, 3> corner;
+    std::array<float, 3> turnCos, turnSin;
+    std::array<Vec2, 3> shift;
+    std::array<int, 3> twin;
+    std::array<int, 3> neighbours; // across each side; -1 across an open edge
+    glm::vec3 origin, x, y;
+    float inverseDet;
+    float unused[2]; // to 144 bytes, 16 a piece
+};
+static_assert(sizeof(MeshCell) == 144 && alignof(MeshCell) == 4 && std::is_trivially_copyable_v<MeshCell>,
+              "MeshCell: 4-byte numbers, as the GPU reads them");
+
+class ParticleSpace
+{
+public:
+    explicit ParticleSpace(bool flat) : flat(flat) {}
+    virtual ~ParticleSpace() = default;
+
+    // Whether this is the flat level (one cell; move and between plain
+    // vector sums): the engine then does them itself, inline.
+    const bool flat;
+
+    // The point reached from `from` going straight along v (a vector in
+    // from's chart) for v's length; carry, if given (a vector in from's
+    // chart), is turned into the chart of the point reached.
+    virtual SpacePoint move(SpacePoint from, Vec2 v, Vec2 *carry = nullptr) const = 0;
+
+    // The vector from a to b, in a's chart: the way and the distance along
+    // the space (b near a: a few particle spacings).
+    virtual Vec2 between(SpacePoint a, SpacePoint b) const = 0;
+    // The same, and the turn (cos, sin) that takes a vector in a's chart
+    // into b's (what carried does): one question instead of three, for
+    // the solver, which turns each correction into its particle's chart.
+    virtual Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn) const
+    {
+        const Vec2 ab = between(a, b);
+        turn = {1.0f, 0.0f};
+        if (a.cell != b.cell)
+        {
+            const Vec2 back = between(b, a) * -1.0f;
+            const float la = ab.length(), lb = back.length();
+            if (la >= 1e-6f && lb >= 1e-6f)
+                turn = {ab.dot(back) / (la * lb), (ab.x * back.y - ab.y * back.x) / (la * lb)};
+        }
+        return ab;
+    }
+
+    // The link brought up to date for the cells from and to (see
+    // ChartLink), and the way and turn of between(a, b, turn) from it
+    // (a.cell and b.cell the link's): what that would give, without
+    // searching. Here (a space that does not say): Far, between asked each
+    // time.
+    virtual void link(ChartLink &l, int from, int to) const
+    {
+        l.kind = from == to ? ChartLink::Same : ChartLink::Far;
+        l.from = from;
+        l.to = to;
+    }
+    virtual Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &) const
+    {
+        return between(a, b, turn);
+    }
+
+    // Where a point is in 3D (level units), to find quickly which particles
+    // may touch.
+    virtual glm::vec3 position(SpacePoint p) const = 0;
+
+    // The walls within reach of p, as segments in p's chart (appended).
+    virtual void wallsNear(SpacePoint p, float reach, std::vector<NearWall> &out) const = 0;
+
+    // v, a vector in from's chart, as seen in to's (turned as the way from
+    // `from` to `to` is turned between the two charts; to near from).
+    Vec2 carried(SpacePoint from, SpacePoint to, Vec2 v) const
+    {
+        if (from.cell == to.cell)
+            return v;
+        const Vec2 a = between(from, to), b = between(to, from) * -1.0f;
+        const float la = a.length(), lb = b.length();
+        if (la < 1e-6f || lb < 1e-6f)
+            return v;
+        const float c = a.dot(b) / (la * lb), s = (a.x * b.y - a.y * b.x) / (la * lb);
+        return {c * v.x - s * v.y, s * v.x + c * v.y};
+    }
+};
+
+// ---------------------------------------------------------------------------
+// SurfaceParticleSpace — a map's surface (docs/CURVED_SPACE.md, stage E, P6):
+// the cells its triangles, each point in its triangle's own chart
+// (Surface::charts); its walls the walls laid on the triangles
+// (SurfaceWalls), and its open edge.
+//
+// move walks the surface as the eyes' rays do (walkSurfaceRay), off an open
+// edge stopping there. between: in one triangle the difference; in a
+// neighbour the point unfolded across their shared side; farther (a
+// particle's neighbours lie a few units off: across a corner, or several
+// small triangles away at the throat) unfolded the same way through the
+// triangles between (unfold), so the way, the length and the turn between
+// the charts are all the mesh's own. (They were the 3D offset laid into a's
+// plane and a's axes laid into b's: near enough in length, but a turn and a
+// way that did not agree with each other, so the joins' corrections did
+// work of their own: a rigid lattice forced through the throat left it with
+// 18% more energy than it came with.) Only where b is not reached within
+// UNFOLD_MOST triangles (across the gap between the wormhole's sheets) the
+// 3D offset still.
+// wallsNear unfolds the triangles round p into its chart, outwards while
+// their sides lie within reach, and brings their walls along, and the
+// surface's open edge among their sides as walls too.
+// ---------------------------------------------------------------------------
+class SurfaceParticleSpace final : public ParticleSpace
+{
+public:
+    SurfaceParticleSpace(const Surface &surface, const SurfaceWalls &walls);
+
+    SpacePoint move(SpacePoint from, Vec2 v, Vec2 *carry = nullptr) const override;
+    Vec2 between(SpacePoint a, SpacePoint b) const override;
+    Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn) const override;
+    void link(ChartLink &l, int from, int to) const override;
+    Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &l) const override;
+    glm::vec3 position(SpacePoint p) const override
+    {
+        const MeshCell &f = cells[p.cell];
+        return f.origin + f.x * p.p.x + f.y * p.p.y;
+    }
+    // The mesh as the particles hold it (see MeshCell), and the walls.
+    const std::vector<MeshCell> &mesh() const { return cells; }
+    const SurfaceWalls &wallList() const { return walls; }
+    void wallsNear(SpacePoint p, float reach, std::vector<NearWall> &out) const override;
+
+    static constexpr int UNFOLD_MOST = 4096;
+
+private:
+    // Triangle to's chart laid into from's: a point p of to's lands at
+    // turn(p) + shift. Breadth first across shared sides from `from` (so
+    // the same each time), kept per pair (per thread: the solver's threads
+    // ask at once; for this space only, by its serial); false if `to` is not
+    // reached within UNFOLD_MOST triangles.
+    struct Unfold
+    {
+        float c = 1.0f, s = 0.0f;
+        Vec2 shift = {0.0f, 0.0f};
+    };
+    bool unfold(int from, int to, Unfold &out) const;
+    // Between a and b where neither one triangle, a neighbour nor
+    // unfolded reaches (across the gap between the wormhole's sheets).
+    Vec2 farBetween(SpacePoint a, SpacePoint b, Vec2 &turn) const;
+    unsigned serial;
+    const SurfaceWalls &walls;
+    std::vector<MeshCell> cells;
+    // The cells as walkSurfaceRay asks for a mesh: charts[t], neighbours[t].
+    struct Charts
+    {
+        const MeshCell *cells;
+        const MeshCell &operator[](int t) const { return cells[t]; }
+    };
+    struct Neighbours
+    {
+        const MeshCell *cells;
+        const std::array<int, 3> &operator[](int t) const { return cells[t].neighbours; }
+    };
+    struct Walked
+    {
+        Charts charts;
+        Neighbours neighbours;
+    };
+    Walked walked() const { return {{cells.data()}, {cells.data()}}; }
+};
+
+} // namespace mobius

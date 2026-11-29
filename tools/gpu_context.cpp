@@ -1,8 +1,10 @@
 #include "gpu_context.hpp"
-#include "gpu/gl.hpp"
+#include "mobius/gpu/gl.hpp"
 #include <SDL2/SDL.h>
 #include <cstdio>
 #include <cstdlib>
+
+using namespace mobius;
 
 // ---------------------------------------------------------------------------
 // open — see the header. The offscreen driver first (never a window on the
