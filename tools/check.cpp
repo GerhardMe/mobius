@@ -2,8 +2,10 @@
 #include "scene/scene.hpp"
 #include "png_file.hpp"
 #include "core/thread_pool.hpp"
+#ifndef __EMSCRIPTEN__ // (no OpenGL 4.3 on the web: the CPU's physics only)
 #include "gpu_context.hpp"
 #include "gpu/gpu_physics.hpp"
+#endif
 #include <glm/geometric.hpp>
 #include <memory>
 #include <algorithm>
@@ -80,6 +82,14 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
     ThreadPool pool;
     ParticleWorld world(*scene.space);
     world.pool = &pool;
+#ifdef __EMSCRIPTEN__
+    (void)profile;
+    if (onGpu)
+    {
+        fprintf(stderr, "No GPU physics in the WebAssembly build\n");
+        return false;
+    }
+#else
     GpuContext context;
     GpuPhysics gpu;
     if (onGpu)
@@ -90,6 +100,7 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
         gpu.profile = profile;
         world.gpu = &gpu;
     }
+#endif
     const std::vector<ParticleBody> bodies = scene.populate(world).bodies;
     printf("%s on %s: %zu bodies, %zu particles\n", scenePath.c_str(), scene.surfaceFile.c_str(), bodies.size(),
            world.particles().size());
@@ -142,6 +153,7 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
         stepping += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     printf("  %.2f ms a frame\n", stepping / frames);
+#ifndef __EMSCRIPTEN__
     if (onGpu)
         printf("  GPU: %.3f ms a step in its shaders; %d colours, %d batches in %zu phases (%d big); fell short: %u links, %u walls, %u "
                "neighbours, %u touches\n",
@@ -152,6 +164,7 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
         if (gpu.profileCount[p] > 0)
             printf("  GPU %-14s %.4f ms a dispatch, %.3f ms a frame\n", GpuPhysics::programName(p),
                    gpu.profileMs[p] / gpu.profileCount[p], gpu.profileMs[p] / frames);
+#endif
     const bool ok = savePng(pngPath, TILE * columns, TILE, rgba);
     printf("%s %s\n", ok ? "Saved" : "Could not save", pngPath.c_str());
     return ok;
