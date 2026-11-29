@@ -64,6 +64,9 @@ public:
     bool init(const SurfaceParticleSpace &space);
     // On the device given (made by the caller: WebGpuDevice), the rest as init.
     bool start(std::unique_ptr<GpuDevice> device, const SurfaceParticleSpace &space);
+    // The device (on WebGPU, where drawBodies leaves the bodies' triangles:
+    // WebGpuDevice::buffer(BODY_VERTICES); on OpenGL drawBodies names it).
+    GpuDevice *gpuDevice() const { return device.get(); }
     void upload(const ParticleWorld &world, bool constraints) override;
     void step(float h, int substeps, float friction, float restitution) override;
     bool broken(std::vector<int> &list) override;

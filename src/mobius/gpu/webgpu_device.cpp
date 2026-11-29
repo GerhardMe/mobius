@@ -204,7 +204,7 @@ bool WebGpuDevice::init()
     entry.visibility = WGPUShaderStage_Compute;
     entry.buffer.type = WGPUBufferBindingType_Uniform;
     entry.buffer.hasDynamicOffset = true;
-    entry.buffer.minBindingSize = 96;
+    entry.buffer.minBindingSize = UNIFORM_SLOT;
     WGPUBindGroupLayoutDescriptor layout = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     layout.label = view("uniforms");
     layout.entryCount = 1;
@@ -334,7 +334,8 @@ void WebGpuDevice::make(GpuBuffer b, size_t bytes)
         wgpuBufferRelease(buffers[b]);
     capacities[b] = std::max<size_t>(bytes, 4);
     WGPUBufferDescriptor info = WGPU_BUFFER_DESCRIPTOR_INIT;
-    info.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+    info.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc |
+                 (b == BODY_VERTICES ? WGPUBufferUsage_Vertex : WGPUBufferUsage_None);
     info.size = std::max<size_t>((capacities[b] + 3) / 4 * 4, 4096);
     buffers[b] = wgpuDeviceCreateBuffer(device, &info);
     generation++;
@@ -381,7 +382,7 @@ void WebGpuDevice::makeUniforms(size_t count)
     WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
     entry.binding = 0;
     entry.buffer = uniformBuffer;
-    entry.size = 96;
+    entry.size = UNIFORM_SLOT; // (the physics' read the first 96 bytes, the bodies' drawing more)
     WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     group.layout = uniformLayout;
     group.entryCount = 1;
@@ -424,6 +425,11 @@ void WebGpuDevice::begin()
 
 void WebGpuDevice::dispatch(int program, size_t groups, const GpuUniforms &u)
 {
+    dispatchWith(program, groups, &u, sizeof u);
+}
+
+void WebGpuDevice::dispatchWith(int program, size_t groups, const void *uniforms, size_t bytes)
+{
     if (groups == 0)
         return;
     Program &p = programs[program];
@@ -464,7 +470,7 @@ void WebGpuDevice::dispatch(int program, size_t groups, const GpuUniforms &u)
     }
     const uint32_t offset = static_cast<uint32_t>(runUniforms.size());
     runUniforms.resize(runUniforms.size() + UNIFORM_SLOT, 0);
-    std::memcpy(runUniforms.data() + offset, &u, sizeof u);
+    std::memcpy(runUniforms.data() + offset, uniforms, std::min(bytes, UNIFORM_SLOT));
     if (profile)
     {
         openPass(timingRun);
@@ -531,6 +537,61 @@ void WebGpuDevice::end()
             profileCount[timedPrograms[k]]++;
         }
     unmap(TIMES);
+}
+
+// ---------------------------------------------------------------------------
+// draw — see GpuDevice: the draw program's three passes in one run, each
+// slot the uniforms and then the look (DrawLook in webgpu_shaders.cpp, in
+// its order).
+// ---------------------------------------------------------------------------
+bool WebGpuDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int distanceCount, int filledCount,
+                        const size_t threads[3])
+{
+    if (!programs[GpuPhysics::DRAW].pipeline)
+        return false;
+    struct Slot
+    {
+        GpuUniforms u;
+        int32_t unused;
+        int32_t drawPass, distanceCount, filledCount, sampling, dotCorners, coreCorners;
+        float eye[3], right[3], up[3], back[3], blood[3];
+        float outlineShare, outlinePixels, calm, focal, nearZ, lift, linePixels, dotPixels, bodyLift, layerStep,
+            haloShade, coreShare, joinShare;
+    } slot{};
+    static_assert(sizeof(Slot) <= UNIFORM_SLOT, "the look fits a uniform slot");
+    slot.u = u;
+    slot.distanceCount = distanceCount;
+    slot.filledCount = filledCount;
+    slot.sampling = look.sampling;
+    slot.dotCorners = look.dotCorners;
+    slot.coreCorners = look.coreCorners;
+    auto put = [](float out[3], glm::vec3 v) { out[0] = v.x, out[1] = v.y, out[2] = v.z; };
+    put(slot.eye, look.cam.eye);
+    put(slot.right, look.cam.right);
+    put(slot.up, look.cam.up);
+    put(slot.back, look.cam.back);
+    put(slot.blood, glm::vec3(look.blood.r, look.blood.g, look.blood.b) / 255.0f);
+    slot.outlineShare = look.outlineShare;
+    slot.outlinePixels = look.outlinePixels;
+    slot.calm = look.calm;
+    slot.focal = look.cam.focal;
+    slot.nearZ = look.cam.nearZ;
+    slot.lift = look.lift;
+    slot.linePixels = look.linePixels;
+    slot.dotPixels = look.dotPixels;
+    slot.bodyLift = look.bodyLift;
+    slot.layerStep = look.layerStep;
+    slot.haloShade = look.haloShade;
+    slot.coreShare = look.coreShare;
+    slot.joinShare = look.joinShare;
+    begin();
+    for (int pass = 0; pass < 3; pass++)
+    {
+        slot.drawPass = pass;
+        dispatchWith(GpuPhysics::DRAW, (threads[pass] + 127) / 128, &slot, sizeof slot);
+    }
+    end();
+    return true;
 }
 
 // ---------------------------------------------------------------------------

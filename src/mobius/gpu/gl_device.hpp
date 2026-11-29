@@ -36,11 +36,10 @@ public:
     void readNow(GpuBuffer b, void *out, size_t bytes) override;
     void collectTimes(double &ms, long &runs) override;
 
-    // The bodies' triangles written (GpuPhysics::drawBodies: the draw
-    // program's three passes, the look as its uniforms; threads: each
-    // pass's); the buffer they are in.
     bool draw(const BodyDrawer::Look &look, const GpuUniforms &u, int distanceCount, int filledCount,
-              const size_t threads[3], unsigned &buffer);
+              const size_t threads[3]) override;
+    // A buffer's OpenGL name (the bodies' triangles: BODY_VERTICES).
+    unsigned glBuffer(GpuBuffer b) const { return buffers[b]; }
 
 private:
     static constexpr int SLOTS = 3, UNIFORM_WORDS = sizeof(GpuUniforms) / 4;

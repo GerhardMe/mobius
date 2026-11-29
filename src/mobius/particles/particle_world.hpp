@@ -392,6 +392,10 @@ public:
         virtual void download(std::vector<Particle> &points, std::vector<Constraint> &constraints) = 0;
     };
     Gpu *gpu = nullptr;
+    // The GPU to step on from now (nullptr: the CPU), while running: what
+    // the GPU holds fetched first (it is newer: this waits for it), given
+    // to the new one at its first step.
+    void setGpu(Gpu *to);
     // With the GPU: what only reads (particles() const, strain(), the
     // strains, the angles) given as it was a step before, not fetched
     // (waiting for the GPU to finish, then handing everything back): the

@@ -48,6 +48,11 @@ public:
     void drop(int slot) override;
     void readNow(GpuBuffer b, void *out, size_t bytes) override;
     void collectTimes(double &ms, long &runs) override;
+    bool draw(const BodyDrawer::Look &look, const GpuUniforms &u, int distanceCount, int filledCount,
+              const size_t threads[3]) override;
+    // A buffer (the bodies' triangles, for the host to draw: BODY_VERTICES,
+    // made with vertex use: x, y, z floats then RGBA bytes a vertex).
+    WGPUBuffer buffer(GpuBuffer b) const { return buffers[b]; }
 
     // The most storage buffers a program uses (the device must allow it).
     int storageBuffersNeeded() const { return widest; }
@@ -97,6 +102,8 @@ private:
     WGPUCommandEncoder encoder = nullptr;
     WGPUComputePassEncoder pass = nullptr;
     std::vector<uint8_t> runUniforms;
+    // A dispatch with these uniform bytes (at most a slot's).
+    void dispatchWith(int program, size_t groups, const void *uniforms, size_t bytes);
     Slot slots[SLOTS];
     // The timestamps: whether the device has them, their query set (two a
     // pass) and the buffer they are resolved into; this run's timed passes

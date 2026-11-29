@@ -673,8 +673,7 @@ void GpuPhysics::forget()
 // ---------------------------------------------------------------------------
 bool GpuPhysics::drawBodies(const Look &look, unsigned &buffer, int &vertices)
 {
-    if (!glDevice)
-        return false;
+    buffer = 0;
     if (particleCount == 0)
     {
         vertices = 0;
@@ -698,11 +697,13 @@ bool GpuPhysics::drawBodies(const Look &look, unsigned &buffer, int &vertices)
     const size_t count = 12 * static_cast<size_t>(distanceCount) + 3 * static_cast<size_t>(filledCount) +
                          3 * static_cast<size_t>(2 * look.dotCorners + look.coreCorners) * particleCount;
     reserve(BODY_VERTICES, count * 16);
-#ifndef MOBIUS_NO_GL
     const size_t threads[3] = {particleCount, constraintCount,
                                static_cast<size_t>(distanceCount) + particleCount + static_cast<size_t>(filledCount)};
-    if (!glDevice->draw(look, uniforms(0.0f, 0.0f, 0.0f, 0.0f), distanceCount, filledCount, threads, buffer))
+    if (!device->draw(look, uniforms(0.0f, 0.0f, 0.0f, 0.0f), distanceCount, filledCount, threads))
         return false;
+#ifndef MOBIUS_NO_GL
+    if (glDevice)
+        buffer = glDevice->glBuffer(BODY_VERTICES);
 #endif
     vertices = static_cast<int>(count);
     return true;
