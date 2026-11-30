@@ -7,6 +7,9 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/threading.h>
+#endif
 
 namespace mobius
 {
@@ -21,13 +24,18 @@ namespace mobius
 class ThreadPool {
 public:
     // threads = total threads including the caller; 0 = the DISPLACED_THREADS
-    // environment variable if set, else one per hardware thread.
+    // environment variable if set, else one per hardware thread. In a browser
+    // that cannot start threads (a page not cross-origin isolated: no
+    // SharedArrayBuffer) the caller alone, rather than failing to start one.
     explicit ThreadPool(unsigned threads = 0) {
         if (threads == 0) {
             const char* env = std::getenv("DISPLACED_THREADS");
             threads = env ? static_cast<unsigned>(std::max(1, std::atoi(env)))
                           : std::max(1u, std::thread::hardware_concurrency());
         }
+#ifdef __EMSCRIPTEN__
+        if (!emscripten_has_threading_support()) threads = 1;
+#endif
         for (unsigned i = 1; i < threads; i++)
             workers.emplace_back([this] { workerLoop(); });
     }
