@@ -42,8 +42,11 @@ magnifies a last bit, as between the CPU's and the GPU's physics. The
 engine's own trigonometry (in `core/fast_math.hpp`) would make the two the
 same, at the cost of changing the native timelines once.
 
-Open: a build without threads, for pages that cannot be cross-origin
-isolated (every object, the libraries too, built without `-pthread`); the
+A page that cannot start threads (not cross-origin isolated: no
+SharedArrayBuffer, as WebKitGTK) runs the threaded build on one thread: the
+ThreadPool asks `emscripten_has_threading_support` and starts no workers
+(2026-11-30; it aborted). Open: a build without threads (every object, the
+libraries too, built without `-pthread`); the
 library's interface to JavaScript (embind). (A page in the browser: the
 check's, step 3d.)
 
