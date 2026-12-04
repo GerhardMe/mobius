@@ -207,7 +207,7 @@ public:
     {
         pull();
         Constraint &c = constraints[constraint];
-        c.compliance = space.flat ? compliance : std::max(compliance, SURFACE_ANGLE_COMPLIANCE);
+        c.compliance = space.flat ? compliance : std::max(compliance, angleFloor);
         c.damping = damping;
         c.limit = limit;
         constraintsChanged = true;
@@ -425,6 +425,12 @@ public:
     static constexpr float MAX_STEP = 1.0f / 60.0f;
     static constexpr float SURFACE_DISTANCE_COMPLIANCE = 2e-5f;
     static constexpr float SURFACE_ANGLE_COMPLIANCE = 2e-3f;
+    // The floors this world keeps on a surface (set before adding
+    // constraints): the above, or 0 on a surface that is flat throughout
+    // (a flat map made a mesh), where nothing fights a rigid shape, as in
+    // the flat level.
+    float distanceFloor = SURFACE_DISTANCE_COMPLIANCE;
+    float angleFloor = SURFACE_ANGLE_COMPLIANCE;
     // Substeps per step: more keep stiff shapes stiffer (each constraint is
     // solved once a substep): at 32 a rigid lattice thrown at a wall at
     // 150 units/s stretches 0.1% at worst (18% at 8).
