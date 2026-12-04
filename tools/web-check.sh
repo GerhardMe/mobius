@@ -8,7 +8,7 @@
 # Inside nix develop. No window opens (headless).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-args=${1:-assets/scenes/hump.json out.png --webgpu}
+args=${1:-tools/data/scenes/hump.json out.png --webgpu}
 out=${2:-out/web-check.txt}
 port=${PORT:-8123}
 mkdir -p "$(dirname "$out")"

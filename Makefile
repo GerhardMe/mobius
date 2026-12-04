@@ -52,7 +52,7 @@ HEADERS := $(shell find src tools -name '*.hpp')
 # the web come from the dev shell too (GC_WASM, PUGIXML_WASM: flake.nix).
 # Two checks from the same objects: mobius-check.js for Node (NODERAWFS:
 # the real files; the CPU's physics: Node has no WebGPU), and build/web/ for
-# the browser (the assets packed in; JSPI, so waiting for the GPU hands the
+# the browser (tools/data packed in; JSPI, so waiting for the GPU hands the
 # browser its turn: run by tools/web-check.sh).
 EMXX := em++
 WASM_PORT := --use-port=$(EMDAWNWEBGPU)/emdawnwebgpu.port.py
@@ -96,10 +96,10 @@ $(WASM_LIB): $(WASM_LIB_OBJS)
 $(WASM_CHECK): $(WASM_TOOL_OBJS) $(WASM_LIB)
 	$(EMXX) $(WASM_TOOL_OBJS) $(WASM_LIB) -o $@ $(WASM_LINK) -sNODERAWFS=1 -sENVIRONMENT=node
 
-$(WEB_CHECK): $(WASM_TOOL_OBJS) $(WASM_LIB) tools/web/index.html $(shell find assets -type f)
+$(WEB_CHECK): $(WASM_TOOL_OBJS) $(WASM_LIB) tools/web/index.html $(shell find tools/data -type f)
 	@mkdir -p $(dir $@)
 	$(EMXX) $(WASM_TOOL_OBJS) $(WASM_LIB) -o $@ $(WASM_LINK) -sJSPI -sENVIRONMENT=web,worker \
-		--preload-file assets@/assets
+		--preload-file tools/data@/tools/data
 	cp tools/web/index.html $(dir $@)
 
 $(BUILD_DIR)/wasm/lib/%.o: src/%.cpp $(HEADERS)

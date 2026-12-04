@@ -7,9 +7,9 @@ Mobius: fast particle physics on curved 2D surfaces (C++17), on the CPU or the G
 ```bash
 nix develop      # new files must be `git add`ed before Nix sees them (flake)
 make
-./mobius-check assets/scenes/hump.json out.png [--gpu [--profile] | --webgpu] [--no-wait] [--late-reads]
+./mobius-check tools/data/scenes/hump.json out.png [--gpu [--profile] | --webgpu] [--no-wait] [--late-reads]
 make wasm        # the web builds: node mobius-check.js scene.json out.png (CPU)
-tools/web-check.sh "assets/scenes/hump.json out.png --webgpu"   # the browser (headless Chromium, the real GPU)
+tools/web-check.sh "tools/data/scenes/hump.json out.png --webgpu"   # the browser (headless Chromium, the real GPU)
 ```
 
 - `mobius-check` prints a timeline (each body's middle, speed, the worst strain, every half second). To check a change that should keep behaviour, compare the timelines before and after (save them to files and diff); Saddle's `--check` gives the same timelines; the wasm build the same until something breaks, then near (its maths library rounds differently: `docs/PLAN.md` 2).

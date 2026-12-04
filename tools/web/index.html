@@ -12,7 +12,7 @@
 <pre id="out"></pre>
 <script>
   const params = new URLSearchParams(location.search);
-  const args = (params.get('args') || 'assets/scenes/hump.json out.png --webgpu').split(' ');
+  const args = (params.get('args') || 'tools/data/scenes/hump.json out.png --webgpu').split(' ');
   const lines = [];
   const shown = document.getElementById('out');
   let sent = false;

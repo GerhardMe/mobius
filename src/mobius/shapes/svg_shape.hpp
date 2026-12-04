@@ -7,7 +7,7 @@
 namespace mobius
 {
 // ---------------------------------------------------------------------------
-// SvgShape — an object drawn as SVG (assets/objects), its shapes as
+// SvgShape — an object drawn as SVG (an objects folder beside the surfaces'), its shapes as
 // outlines: polygons, polylines, lines, rects, circles and ellipses (64
 // corners), paths of straight lines (M, L, H, V, Z; curves are not read),
 // inside groups too. Each outline: its corners (turned by rotation and

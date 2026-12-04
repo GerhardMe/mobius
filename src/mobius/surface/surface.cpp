@@ -433,18 +433,58 @@ static double area2(const Vector2 &a, const Vector2 &b, const Vector2 &c)
 }
 
 // ---------------------------------------------------------------------------
+// simplePolygon — whether no two of a closed polygon's sides cross (sides
+// meeting at a shared corner, or only touching, do not count: nor crossing
+// by less than a hair, a millionth of its size, as a side's points along a
+// straight line zigzag by in floats).
+// ---------------------------------------------------------------------------
+static bool simplePolygon(const std::vector<Vector2> &polygon)
+{
+    const size_t n = polygon.size();
+    Vector2 lo = polygon[0], hi = polygon[0];
+    for (const Vector2 &p : polygon)
+    {
+        lo = Vector2{std::min(lo.x, p.x), std::min(lo.y, p.y)};
+        hi = Vector2{std::max(hi.x, p.x), std::max(hi.y, p.y)};
+    }
+    const double hair = 1e-6 * norm(hi - lo);
+    for (size_t i = 0; i < n; i++)
+    {
+        const Vector2 &a = polygon[i], &b = polygon[(i + 1) % n];
+        for (size_t j = i + 2; j < n; j++)
+        {
+            if (i == 0 && j == n - 1)
+                continue; // the first side and the last share a corner
+            const Vector2 &c = polygon[j], &d = polygon[(j + 1) % n];
+            // Each end's distance off the other side's line, signed.
+            const double ab = std::max(norm(b - a), 1e-30), cd = std::max(norm(d - c), 1e-30);
+            const double d1 = area2(a, b, c) / ab, d2 = area2(a, b, d) / ab, d3 = area2(c, d, a) / cd,
+                         d4 = area2(c, d, b) / cd;
+            if (((d1 > hair && d2 < -hair) || (d1 < -hair && d2 > hair)) &&
+                ((d3 > hair && d4 < -hair) || (d3 < -hair && d4 > hair)))
+                return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // earClip — a simple polygon (either way round) cut into triangles, each
 // counter-clockwise: an ear (a corner turning the polygon's way with no
-// other corner inside its triangle) cut off at a time.
+// other corner inside its triangle) cut off at a time. Where no ear is left
+// (the sides cross), what is left is fanned and whole set false, unless
+// what is left is no area (corners in a line).
 // ---------------------------------------------------------------------------
-static std::vector<std::array<Vector2, 3>> earClip(std::vector<Vector2> polygon)
+static std::vector<std::array<Vector2, 3>> earClip(std::vector<Vector2> polygon, bool &whole)
 {
+    whole = true;
     std::vector<std::array<Vector2, 3>> out;
     double area = 0.0;
     for (size_t i = 0; i < polygon.size(); i++)
         area += cross(polygon[i], polygon[(i + 1) % polygon.size()]);
     if (area < 0.0)
         std::reverse(polygon.begin(), polygon.end());
+    const double total = std::fabs(area);
     while (polygon.size() > 3)
     {
         const size_t n = polygon.size();
@@ -470,6 +510,11 @@ static std::vector<std::array<Vector2, 3>> earClip(std::vector<Vector2> polygon)
         }
         if (!cut) // not simple (sides crossing): fan what is left
         {
+            double left = 0.0;
+            for (size_t i = 0; i < polygon.size(); i++)
+                left += cross(polygon[i], polygon[(i + 1) % polygon.size()]);
+            if (std::fabs(left) > 1e-6 * total)
+                whole = false;
             for (size_t i = 1; i + 1 < polygon.size(); i++)
                 if (area2(polygon[0], polygon[i], polygon[i + 1]) > 0.0)
                     out.push_back({polygon[0], polygon[i], polygon[i + 1]});
@@ -577,7 +622,9 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
         for (size_t v = 0; v < positions.size(); v++)
             vertexAt[v] = logMap[m.vertex(v)];
     }
-    // The region filled through a chart (each vertex's place in it).
+    // The region filled through a chart (each vertex's place in it); false
+    // where the boundary crosses itself there (the chart folded it), so the
+    // fill is not the region's.
     auto fillWith = [&](const std::vector<Vector2> &at, std::vector<std::array<Place, 3>> &into)
     {
         auto chartOf = [&](int v) { return at[v]; };
@@ -598,9 +645,42 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
         }
         if (polygon.size() > 1 && norm(polygon.front() - polygon.back()) <= 1e-9)
             polygon.pop_back();
+        // Points on the point before (within a ten-thousandth of the
+        // polygon's size: a side's end and the next side's start, the same
+        // corner, come back apart by that) or on a straight run (within a
+        // hundred-thousandth of the line between their neighbours: a side's
+        // points where it crosses the mesh, in a line on flat ground) left
+        // out: both give ear clipping corners of no area, in floats either
+        // way round, and it found no ear in a simple wall or a ball.
+        {
+            Vector2 lo = polygon[0], hi = polygon[0];
+            for (const Vector2 &p : polygon)
+            {
+                lo = Vector2{std::min(lo.x, p.x), std::min(lo.y, p.y)};
+                hi = Vector2{std::max(hi.x, p.x), std::max(hi.y, p.y)};
+            }
+            const double same = 1e-4 * norm(hi - lo), hair = 1e-5 * norm(hi - lo);
+            for (bool dropped = true; dropped && polygon.size() > 3;)
+            {
+                dropped = false;
+                for (size_t i = 0; i < polygon.size() && polygon.size() > 3; i++)
+                {
+                    const size_t n = polygon.size();
+                    const Vector2 &a = polygon[(i + n - 1) % n], &b = polygon[i], &c = polygon[(i + 1) % n];
+                    if (norm(b - a) <= same || norm(c - b) <= same ||
+                        (std::fabs(area2(a, b, c)) <= hair * std::max(norm(c - a), 1e-30) && dot(b - a, c - b) >= 0.0))
+                    {
+                        polygon.erase(polygon.begin() + static_cast<long>(i));
+                        dropped = true;
+                    }
+                }
+            }
+        }
         if (polygon.size() < 3)
-            return;
-        const std::vector<std::array<Vector2, 3>> pieces = earClip(polygon);
+            return false;
+        bool whole = true;
+        const std::vector<std::array<Vector2, 3>> pieces = earClip(polygon, whole);
+        whole = whole && simplePolygon(polygon);
         double longest = 0.0;
         mesh->geometry->requireEdgeLengths();
         for (geometrycentral::surface::Edge e : m.edges())
@@ -612,6 +692,16 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
         const std::array<int, 3> &own = triangles[centre.triangle];
         const bool flipped =
             area2(chartOf(own[0]), chartOf(own[1]), chartOf(own[2])) < 0.0;
+        // A triangle's area in the chart over its own (Surface::charts'),
+        // the centre's triangle's the measure (the log map is in the mesh's
+        // units, the charts in level units).
+        auto stretch = [&](size_t f) {
+            const std::array<int, 3> &t = triangles[f];
+            const Chart &c = charts[f];
+            const double own = std::fabs(c.corner[1].x * c.corner[2].y - c.corner[1].y * c.corner[2].x);
+            return own > 0.0 ? std::fabs(area2(chartOf(t[0]), chartOf(t[1]), chartOf(t[2]))) / own : 0.0;
+        };
+        const double ownStretch = stretch(centre.triangle);
 
         // The triangles to clip: from those the boundary crosses, spreading to
         // neighbours (corners all within reach, not folded over in the chart)
@@ -624,10 +714,15 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
                 std::swap(t[1], t[2]);
             return std::make_pair(t, std::array<Vector2, 3>{chartOf(t[0]), chartOf(t[1]), chartOf(t[2])});
         };
+        // Within reach, not folded over, and not squashed or swollen to a
+        // quarter or four times its size against the centre's triangle: the
+        // log map lays far triangles squashed to slivers over the region
+        // (filled, they put slivers 25 units past a ruin's wall in wormhole).
         auto usable = [&](size_t f) {
             const std::array<Vector2, 3> clip = inChartOf(f).second;
+            const double s = stretch(f);
             return norm(clip[0]) <= reach && norm(clip[1]) <= reach && norm(clip[2]) <= reach &&
-                   area2(clip[0], clip[1], clip[2]) > 1e-18;
+                   area2(clip[0], clip[1], clip[2]) > 1e-18 && s > 0.25 * ownStretch && s < 4.0 * ownStretch;
         };
         std::vector<uint8_t> seen(triangles.size(), 0);
         std::vector<size_t> region;
@@ -651,8 +746,16 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
                 const std::vector<Vector2> part = clipToTriangle({piece[0], piece[1], piece[2]}, clip);
                 if (part.size() < 3)
                     continue;
+                double partArea = 0.0;
                 for (size_t i = 1; i + 1 < part.size(); i++)
-                    covered += area2(part[0], part[i], part[i + 1]);
+                    partArea += area2(part[0], part[i], part[i + 1]);
+                // No area (a far triangle the chart lays over the region
+                // only along a line or at a point): left out, or its
+                // slivers lie far off on the surface (25 units past a
+                // ruin's wall in wormhole).
+                if (partArea <= 1e-9 * whole)
+                    continue;
+                covered += partArea;
                 // Each point back onto the triangle, by its weights in the chart
                 // (put back in the triangle's own order where it was flipped).
                 std::vector<Place> onSurface;
@@ -680,6 +783,7 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
                     }
                 }
         }
+        return whole;
     };
     // Its area on the surface (3D).
     auto areaOf = [&](const std::vector<std::array<Place, 3>> &pieces)
@@ -689,18 +793,22 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
             sum += 0.5 * glm::length(glm::cross(position(t[1]) - position(t[0]), position(t[2]) - position(t[0])));
         return sum;
     };
+    // The log map's fill, or where its boundary crossed itself there or its
+    // area is off, the unfolded one's: the one whose boundary did not cross
+    // itself, else the one nearer the area. (The log map is approximate on
+    // a coarse mesh: a ruin's wall 21 × 2.8 on the hump's flat sheet, cells
+    // ~7 across, folded over in it, its fill a spike past the wall; its
+    // area happened to be right.)
     std::vector<std::array<Place, 3>> fill;
-    fillWith(vertexAt, fill);
-    if (area > 0.0f)
+    const bool logWhole = fillWith(vertexAt, fill);
+    const double logArea = areaOf(fill);
+    if (!logWhole || (area > 0.0f && std::fabs(logArea - area) > 0.1 * area))
     {
-        const double logArea = areaOf(fill);
-        if (std::fabs(logArea - area) > 0.1 * area)
-        {
-            std::vector<std::array<Place, 3>> flatFill;
-            fillWith(unfolded(), flatFill);
-            if (std::fabs(areaOf(flatFill) - area) < std::fabs(logArea - area))
-                fill.swap(flatFill);
-        }
+        std::vector<std::array<Place, 3>> flatFill;
+        const bool flatWhole = fillWith(unfolded(), flatFill);
+        const bool nearer = area > 0.0f && std::fabs(areaOf(flatFill) - area) < std::fabs(logArea - area);
+        if (flatWhole != logWhole ? flatWhole : nearer)
+            fill.swap(flatFill);
     }
     out.insert(out.end(), fill.begin(), fill.end());
 }
