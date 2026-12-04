@@ -28,7 +28,7 @@ map maker built on it), which came out of the game Displaced.
 | `src/mobius/scene/` | scene files (JSON): a surface and bodies on it |
 | `src/mobius/gpu/` | the whole step on the GPU (`GpuPhysics`) on OpenGL (`GlDevice`) or WebGPU (`WebGpuDevice`), and the bodies drawn from its buffers (OpenGL) |
 | `tools/` | `mobius-check`, a headless run that prints a timeline and saves a PNG; the browser's page and the script that runs it |
-| `assets/` | test surfaces, drawings and scenes |
+| `tools/data/` | the checks' surfaces, drawings and scenes (test data: Mobius ships none; programs bring their own) |
 
 How it works, and what was learned building it: `docs/DESIGN.md`. What
 comes next: `docs/PLAN.md`.
@@ -40,9 +40,9 @@ With Nix:
 ```bash
 nix develop
 make                # libmobius.a and mobius-check
-./mobius-check assets/scenes/hump.json out.png
-./mobius-check assets/scenes/wormhole.json out.png --gpu      # OpenGL
-./mobius-check assets/scenes/wormhole.json out.png --webgpu   # WebGPU (wgpu-native, Vulkan)
+./mobius-check tools/data/scenes/hump.json out.png
+./mobius-check tools/data/scenes/wormhole.json out.png --gpu      # OpenGL
+./mobius-check tools/data/scenes/wormhole.json out.png --webgpu   # WebGPU (wgpu-native, Vulkan)
 ```
 
 For the web (WebAssembly: the CPU's physics threaded, the GPU's through the
@@ -50,8 +50,8 @@ browser's WebGPU), in the same shell:
 
 ```bash
 make wasm           # libmobius-wasm.a, mobius-check.js (Node) and build/web/ (the browser)
-node mobius-check.js assets/scenes/hump.json out.png                    # the CPU, in Node
-tools/web-check.sh "assets/scenes/hump.json out.png --webgpu"           # the GPU, in headless Chromium
+node mobius-check.js tools/data/scenes/hump.json out.png                    # the CPU, in Node
+tools/web-check.sh "tools/data/scenes/hump.json out.png --webgpu"           # the GPU, in headless Chromium
 ```
 
 The dev shell builds geometry-central and pugixml for the web too, and pins
@@ -77,7 +77,7 @@ so they never meet a program's own files of the same names.
 using namespace mobius;
 
 Scene scene;
-scene.load("assets/scenes/hump.json", "assets/surfaces");
+scene.load("my/scenes/hump.json", "my/surfaces");   // the objects' SVGs in my/objects
 ThreadPool pool;
 ParticleWorld world(*scene.space);
 world.pool = &pool;

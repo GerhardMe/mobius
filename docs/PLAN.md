@@ -179,6 +179,48 @@ switched between the GPU and the CPU. Checked in the demo: CPU and GPU
 drawings differ in 6 of 439,000 pixels; GPU → CPU → GPU in one run;
 timelines unchanged.
 
+## 7. An engine, no content — done (2026-12-04)
+
+Mobius ships no scenes, surfaces or drawings: programs bring their own (the
+demo's are in its `assets/`, its laid objects cached in its `cache/`).
+What was `assets/` is now `tools/data/`, the checks' own test data
+(mobius-check's scenes and benchmarks, unchanged). The scene format's
+reader stays (`Scene`): a scene's surfaces are read from the folder it is
+given, its drawings from the `objects` folder beside that. mobius-check
+finds a scene's surfaces beside the nearest folder up from it that has a
+`surfaces` folder, so any program's scenes can be checked as they are.
+Checked: wormhole (its laid objects read from the cache: the hash is of
+the files' contents, so moving them kept it), a benchmark, the Node build,
+the web build.
+
+Found by the demo, measured (a scene of 25 ruins over flat ground, the
+hump and the throat; every pair of an object's corners, 3D distance
+against drawn): laying is exact on flat ground (under 0.05%), 1–3% off
+over the hump and round the throat (a flat drawing cannot lie on a curved
+surface unstretched; the corners are walked out from the anchor, so it
+grows with the distance from it), and an object running off the sheet's
+open edge is cut there (its corners stop at the edge).
+
+And a bug: `Surface::fillRegion` sometimes fills an outline wrongly on
+flat ground, its corners exact: in the demo's ruins scene the ruin at
+(120, 120) (unturned) has a wall 60 × 8 (× 0.35) filled as a spike, its
+far end unfilled, a point 2.9 units outside it, slivers along an edge;
+in wormhole the ruin at (150, 650) has its left wall's fill reach 32.6
+units outside. 1 of 104 and 1 of 49 flat outlines. Its fill-area check
+(within 2–4%) missed both. Fixed: the log map's chart is approximate on
+a coarse mesh, and folded the thin wall over (its outline crossing
+itself; ear clipping then gave up and fanned, the spike); and it laid far
+triangles squashed to slivers over the region (wormhole's). `fillRegion`
+now unfolds instead where the outline crosses itself, leaves out
+triangles a quarter or four times their size in the chart, and drops a
+loop's points on straight runs and doubled ones before clipping (they
+left it no ear in simple walls). Checked: 0 of 104 and 0 of 49 flat
+outlines filled outside themselves; walls and timelines (hump, break,
+wormhole) unchanged; fill pieces 9407 → 5656 in wormhole; on the cow
+(17 objects) every fill the same but one large triangle, off its drawn
+area before and after (1.54 → 1.74: no chart fills it well).
+`LAYING_VERSION` 2.
+
 ## Later
 
 - Choosing the CPU or the GPU by the world's size: in the browser on the Intel UHD 620 the CPU steps break.json (291 particles) faster than the GPU.

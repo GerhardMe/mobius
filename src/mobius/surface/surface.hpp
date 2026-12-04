@@ -163,10 +163,12 @@ public:
     // centre should lie on the boundary or in it, so the chart need reach
     // only across it.
     // area: the region's area as drawn (0: unknown). Where the log map's
-    // fill is off it by more than a tenth (on the surface, in 3D), it is
-    // filled again through the triangles round centre unfolded flat (each
-    // laid beside its neighbour across their shared side), and the fill
-    // nearer it kept: the log map
+    // fill is off it by more than a tenth (on the surface, in 3D), or the
+    // boundary crosses itself in it (folded over: on a coarse mesh even on
+    // flat ground, a thin wall), it is filled again through the triangles
+    // round centre unfolded flat (each laid beside its neighbour across
+    // their shared side), and the one whose boundary does not cross itself
+    // kept, else the one nearer the area: the log map
     // (geometry-central's vector heat method) folded loops up on the hump
     // map's ring of long thin triangles (a ruin's wall of area 314 laid out
     // as 3.8, its fill spilling far past it), where unfolding is exact; on

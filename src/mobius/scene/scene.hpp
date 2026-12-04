@@ -26,7 +26,7 @@ namespace mobius
 //     ]
 //   }
 //
-// The surface: a mesh in assets/surfaces (scale: units per mesh unit). A
+// The surface: a mesh in the surfaces folder (scale: units per mesh unit). A
 // body: a lattice (columns × rows, spacing apart), a ball (radius, ring
 // particles round a centre) or a chain (count, spacing apart), made at the
 // place on the surface nearest the 3D point `at`, laid out along `towards`
@@ -36,7 +36,7 @@ namespace mobius
 // a point of the map (its UV x / width, 1 − y / height, as Displaced lays
 // a map's objects), laid out along "rotation" (radians, from the map's +x
 // towards its +y there, as an object's rotation in Displaced). A body with
-// "file" (an SVG in assets/objects, "scale" its size) is that drawing
+// "file" (an SVG in the objects folder beside the surfaces', "scale" its size) is that drawing
 // filled with particles (addParticleFill), "spacing" apart, drawn as any
 // body is (its particles and their joins).
 //
