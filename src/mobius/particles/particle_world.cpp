@@ -36,7 +36,7 @@ int ParticleWorld::addDistance(int a, int b, float compliance)
     const float rest = towards(points[a].at, points[b].at).length();
     joined[a].push_back(b);
     joined[b].push_back(a);
-    return keep({Kind::Distance, a, b, -1, rest, space.flat ? compliance : std::max(compliance, SURFACE_DISTANCE_COMPLIANCE), {}});
+    return keep({Kind::Distance, a, b, -1, rest, space.flat ? compliance : std::max(compliance, distanceFloor), {}});
 }
 
 int ParticleWorld::addAngle(int i, int j, int k, float compliance, float damping, float limit)
@@ -44,7 +44,7 @@ int ParticleWorld::addAngle(int i, int j, int k, float compliance, float damping
     pull();
     const Vec2 u = towards(points[j].at, points[i].at), w = towards(points[j].at, points[k].at);
     const float angle = fastAtan2(cross(u, w), u.dot(w));
-    return keep({Kind::Angle, i, j, k, angle, space.flat ? compliance : std::max(compliance, SURFACE_ANGLE_COMPLIANCE), {}, angle,
+    return keep({Kind::Angle, i, j, k, angle, space.flat ? compliance : std::max(compliance, angleFloor), {}, angle,
                  damping, angle, limit});
 }
 
