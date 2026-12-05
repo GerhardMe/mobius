@@ -75,6 +75,7 @@ public:
     void forget() override;
     void setSprings(const std::vector<ParticleWorld::Spring> &springs) override;
     void setMotion(const std::vector<ParticleWorld::Motion> &motions) override;
+    void setRests(const std::vector<std::pair<int, float>> &rests) override;
     void snap() override;
     bool drawBodies(const Look &look, unsigned &buffer, int &vertices) override;
     Seen seen(std::vector<ParticleWorld::Particle> &points,

@@ -1516,8 +1516,10 @@ layout(std430, binding = 22) writeonly buffer BodyVertices { vec4 vertices[]; };
 layout(std430, binding = 23) coherent buffer NodeShares { uint nodeShares[]; };
 layout(std430, binding = 24) readonly buffer BodyColours { uint bodyColours[]; }; // per body: line, node, outline
 layout(std430, binding = 25) readonly buffer DrawnJoins { int drawnJoins[]; }; // the distances
-layout(std430, binding = 26) readonly buffer Filled { int filled[]; }; // the selected bodies' triangles
-uniform int drawPass, distanceCount, filledCount, sampling, dotCorners, coreCorners;
+layout(std430, binding = 26) readonly buffer Filled { int filled[]; }; // the selected bodies' triangles, then the skins
+uniform int drawPass, distanceCount, filledCount, sampling, dotCorners, coreCorners, skinShapes, skinTriangles;
+uniform float ambient, tear, discShare;
+const float FOLD_START = )" + std::to_string(Skin::FOLD_START) + R"(, FOLD_EASE = )" + std::to_string(Skin::FOLD_EASE) + R"(;
 uniform vec3 eye, camRight, camUp, camBack, blood;
 uniform float outlineShare, outlinePixels, calm, focal, nearZ, lift, linePixels, dotPixels, bodyLift, layerStep, haloShade, coreShare, joinShare;
 const int KIND_WORD = )" + std::to_string(offsetof(ParticleWorld::Constraint, kind) / 4) + R"(;
@@ -1616,7 +1618,7 @@ void ribbon(int n)
         share = strain > 0.0 ? strain / stretch : -strain / (COMPRESSION * stretch);
     }
     float colour = packColour(stressed(colourOf(particles[a].body, 0).rgb, share));
-    if (ahead(pa) <= nearZ || ahead(pb) <= nearZ)
+    if (ahead(pa) <= nearZ || ahead(pb) <= nearZ || colourOf(particles[a].body, 0).a == 0.0)
     {
         empty(base, 12);
         return;
@@ -1669,6 +1671,12 @@ void drawDisc(int i)
         fan(outline, cell, at(i),
             particles[i].radius + max(outlineShare * particles[i].radius, outlinePixels * float(sampling) * distance / focal),
             dotCorners, (bodyLift - layerStep) * particles[i].radius, 1.0, packColour(rim.rgb));
+    if (colourOf(particles[i].body, 1).a == 0.0) // drawn solid
+    {
+        empty(halo, 3 * dotCorners);
+        empty(core, 3 * coreCorners);
+        return;
+    }
     vec3 c = colourOf(particles[i].body, 1).rgb;
     float least = 0.5 * dotPixels * float(sampling) * distance / focal, radius = particles[i].radius;
     float units = bodyLift * radius;
@@ -1676,6 +1684,159 @@ void drawDisc(int i)
     fan(core, cell, at(i), max(coreShare * radius, least), coreCorners,
         units + 2.0 * layerStep * radius, 1.0,
         packColour(stressed(c, uintBitsToFloat(nodeShares[i]))));
+}
+// The skins (BodyDrawer::Look::skins; SkinSheet), in filled after the
+// selected bodies' triangles: per corner six words (three particles, two
+// weights, its body's triangle), per body's triangle six (three particles,
+// its sides' rest lengths), per triangle of a skin its shape. A body's
+// triangle whole: one body, not gone, no side over tear times its rest.
+float shapeSample(uint shape, int cell, vec3 p);
+bool skinWhole(int t)
+{
+    int w = 3 * filledCount + 18 * skinShapes + 6 * t;
+    int a = filled[w], b = filled[w + 1], c = filled[w + 2];
+    if (particles[a].gone != 0u || particles[a].body != particles[b].body || particles[a].body != particles[c].body)
+        return false;
+    vec3 pa = position(particles[a].cell, at(a)), pb = position(particles[b].cell, at(b)),
+         pc = position(particles[c].cell, at(c));
+    return length(pb - pa) <= tear * intBitsToFloat(filled[w + 3]) && length(pc - pb) <= tear * intBitsToFloat(filled[w + 4]) &&
+           length(pa - pc) <= tear * intBitsToFloat(filled[w + 5]);
+}
+// A chain's corner (SkinSheet::chains, after the shapes in filled; body_mesh.cpp's
+// chainPoint): on the curve through its chain's particles, laid in the
+// plane of its segment's first particle's chart.
+vec3 chainAt(int j, int list) { int i = filled[list + j]; return position(particles[i].cell, at(i)); }
+vec2 curvePoint(vec2 a, vec2 b, vec2 ta, vec2 tb, float u, out vec2 d1, out float curvature)
+{
+    float chord = length(b - a);
+    vec2 ma = ta * chord, mb = tb * chord;
+    float u2 = u * u, u3 = u2 * u;
+    vec2 point = a * (2.0 * u3 - 3.0 * u2 + 1.0) + ma * (u3 - 2.0 * u2 + u) + b * (-2.0 * u3 + 3.0 * u2) + mb * (u3 - u2);
+    d1 = a * (6.0 * u2 - 6.0 * u) + ma * (3.0 * u2 - 4.0 * u + 1.0) + b * (-6.0 * u2 + 6.0 * u) + mb * (3.0 * u2 - 2.0 * u);
+    vec2 d2 = a * (12.0 * u - 6.0) + ma * (6.0 * u - 4.0) + b * (-12.0 * u + 6.0) + mb * (6.0 * u - 2.0);
+    float speed = length(d1);
+    curvature = speed > 1e-6 ? (d1.x * d2.y - d1.y * d2.x) / (speed * speed * speed) : 0.0;
+    return point;
+}
+vec3 chainPoint(int rel)
+{
+    int base = 3 * filledCount + 18 * skinShapes + 6 * skinTriangles + skinShapes;
+    int corner = base + rel, chain = base + filled[corner], k = filled[corner + 1];
+    float u = intBitsToFloat(filled[corner + 2]), lx = intBitsToFloat(filled[corner + 3]), ly = intBitsToFloat(filled[corner + 4]);
+    int list = base + filled[chain], n = filled[chain + 1], parent = filled[chain + 2];
+    float hand = intBitsToFloat(filled[chain + 3]);
+    int first = filled[list + k], cell = particles[first].cell;
+    vec3 o = position(cell, at(first)), ax = axisX(cell), ay = axisY(cell);
+    #define LOCAL(q) vec2(dot((q) - o, ax), dot((q) - o, ay))
+    vec2 here = normalize(LOCAL(chainAt(k + 1, list)) - LOCAL(chainAt(k, list)));
+    vec2 b = k + 1 == n - 1 ? here * intBitsToFloat(filled[chain + 10]) : LOCAL(chainAt(k + 1, list));
+    vec2 ta = here;
+    if (k > 0)
+    {
+        vec2 mid = normalize(LOCAL(chainAt(k, list)) - LOCAL(chainAt(k - 1, list))) + here;
+        ta = dot(mid, mid) > 1e-8 ? normalize(mid) : here;
+    }
+    else if (parent >= 0)
+    {
+        int w = 3 * filledCount + 18 * skinShapes + 6 * parent;
+        int pa = filled[w], pb = filled[w + 1], pc = filled[w + 2];
+        vec2 qa = LOCAL(position(particles[pa].cell, at(pa)));
+        vec2 cb = LOCAL(position(particles[pb].cell, at(pb))) - qa, cc = LOCAL(position(particles[pc].cell, at(pc))) - qa;
+        vec2 rb = vec2(intBitsToFloat(filled[chain + 6]), intBitsToFloat(filled[chain + 7]));
+        vec2 rc = vec2(intBitsToFloat(filled[chain + 8]), intBitsToFloat(filled[chain + 9]));
+        vec2 rest = vec2(intBitsToFloat(filled[chain + 4]), intBitsToFloat(filled[chain + 5]));
+        float det = rb.x * rc.y - rb.y * rc.x;
+        if (abs(det) > 1e-12)
+        {
+            float x = (rest.x * rc.y - rest.y * rc.x) / det, y = (rb.x * rest.y - rb.y * rest.x) / det;
+            vec2 now = cb * x + cc * y;
+            if (dot(now, now) > 1e-12)
+                ta = normalize(now);
+            hand = (cb.x * cc.y - cb.y * cc.x) * det < 0.0 ? -1.0 : 1.0;
+        }
+    }
+    vec2 tb = here;
+    if (k + 1 < n - 1)
+    {
+        vec2 next = normalize(LOCAL(chainAt(k + 2, list)) - LOCAL(chainAt(k + 1, list)));
+        vec2 mid = here + next;
+        tb = dot(mid, mid) > 1e-8 ? normalize(mid) : next;
+    }
+    #undef LOCAL
+    vec2 d1;
+    float curvature;
+    vec2 on = curvePoint(vec2(0.0), b, ta, tb, u, d1, curvature);
+    vec2 along = normalize(d1), left = vec2(-along.y, along.x) * hand;
+    float across = ly, inward = across * curvature * hand;
+    if (inward > FOLD_START)
+        across *= (FOLD_START + FOLD_EASE * tanh((inward - FOLD_START) / FOLD_EASE)) / inward;
+    vec2 v = on + along * lx + left * across;
+    return o + ax * v.x + ay * v.y;
+}
+// A skin's triangle as a shape sample (its shape's number in red and green,
+// its light in blue, alpha 128), lit as the surface under its first corner,
+// raised as a halo; empty where torn or behind the camera.
+void skinTriangle(int t)
+{
+    int base = 6 * dotCorners * count + 3 * filledCount + 12 * distanceCount + 3 * coreCorners * count + 3 * t;
+    vec3 p[3];
+    bool drawn = true;
+    int body = -1;
+    for (int m = 0; m < 3 && drawn; m++)
+    {
+        int w = 3 * filledCount + 18 * t + 6 * m;
+        int a = filled[w], b = filled[w + 1], c = filled[w + 2], tri = filled[w + 5];
+        vec3 pa = position(particles[a].cell, at(a));
+        if (tri < 0)
+            p[m] = chainPoint(-1 - tri);
+        else
+            p[m] = pa + (position(particles[b].cell, at(b)) - pa) * intBitsToFloat(filled[w + 3]) +
+                   (position(particles[c].cell, at(c)) - pa) * intBitsToFloat(filled[w + 4]);
+        drawn = (tri < 0 ? particles[a].gone == 0u : skinWhole(tri)) && (m == 0 || particles[a].body == body) &&
+                ahead(p[m]) > nearZ;
+        body = particles[a].body;
+    }
+    if (!drawn)
+    {
+        empty(base, 3);
+        return;
+    }
+    int a = filled[3 * filledCount + 18 * t];
+    float shaped = shapeSample(uint(filled[3 * filledCount + 18 * skinShapes + 6 * skinTriangles + t]), particles[a].cell, p[0]);
+    for (int m = 0; m < 3; m++)
+        putVertex(base + m, raised(p[m], bodyLift * particles[a].radius, 1.0), shaped);
+}
+// A shape sample (shape's number, light, 128) lit as the surface at
+// (cell, p) faces the eye.
+float shapeSample(uint shape, int cell, vec3 p)
+{
+    vec3 normal = cross(axisX(cell), axisY(cell));
+    float l = length(normal), toEye = length(eye - p);
+    float facing = l > 0.0 && toEye > 0.0 ? dot(normal / l, (eye - p) / toEye) : 0.0;
+    float light = clamp(ambient + (1.0 - ambient) * abs(facing), 0.0, 1.0);
+    return uintBitsToFloat((shape & 255u) | (((shape >> 8) & 255u) << 8) | (uint(light * 255.0 + 0.5) << 16) | (128u << 24));
+}
+// A particle of a body drawn solid (its node colour's alpha 0, its shape's
+// number in red and green) that touches a torn triangle, or no whole one:
+// a disc of the halo's size in its body's shape, after the skins' triangles.
+void solidDisc(int i)
+{
+    int base = 6 * dotCorners * count + 3 * filledCount + 12 * distanceCount + 3 * coreCorners * count +
+               3 * skinShapes + 3 * dotCorners * i;
+    vec4 node = colourOf(particles[i].body, 1);
+    uint flags = nodeShares[count + i];
+    int cell = particles[i].cell;
+    vec3 p = position(cell, at(i));
+    float distance = ahead(p);
+    if (particles[i].gone != 0u || node.a != 0.0 || ((flags & 2u) == 0u && (flags & 1u) != 0u) || distance <= nearZ)
+    {
+        empty(base, 3 * dotCorners);
+        return;
+    }
+    uint shape = uint(node.r * 255.0 + 0.5) | (uint(node.g * 255.0 + 0.5) << 8);
+    float radius = particles[i].radius;
+    fan(base, cell, at(i), max(discShare * radius, 0.5 * dotPixels * float(sampling) * distance / focal), dotCorners,
+        bodyLift * radius, 1.0, shapeSample(shape, cell, p));
 }
 // A selected body's triangle, filled in its halos' colour, lifted between
 // its outline and its halos.
@@ -1696,7 +1857,20 @@ void main()
     if (drawPass == 0)
     {
         if (n < count)
+        {
             nodeShares[n] = 0u;
+            nodeShares[count + n] = 0u;
+        }
+    }
+    else if (drawPass == 2) // which particles of the bodies drawn solid touch a whole or a torn triangle
+    {
+        if (n < skinTriangles)
+        {
+            int w = 3 * filledCount + 18 * skinShapes + 6 * n;
+            uint flag = skinWhole(n) ? 1u : 2u;
+            for (int c = 0; c < 3; c++)
+                atomicOr(nodeShares[count + filled[w + c]], flag);
+        }
     }
     else if (drawPass == 1)
     {
@@ -1713,6 +1887,10 @@ void main()
         drawDisc(n - distanceCount);
     else if (n < distanceCount + count + filledCount)
         fillTriangle(n - distanceCount - count);
+    else if (n < distanceCount + count + filledCount + skinShapes)
+        skinTriangle(n - distanceCount - count - filledCount);
+    else if (skinShapes > 0 && n < distanceCount + count + filledCount + skinShapes + count)
+        solidDisc(n - distanceCount - count - filledCount - skinShapes);
 }
 )";
 // The uniforms' names, in GpuUniforms' order (its floats first).
@@ -1967,7 +2145,7 @@ void GlDevice::collectTimes(double &ms, long &runs)
 // uniforms (set by name: drawn once a frame), its three passes.
 // ---------------------------------------------------------------------------
 bool GlDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int distanceCount, int filledCount,
-                    const size_t threads[3])
+                    const size_t threads[DRAW_PASSES])
 {
     for (GpuBuffer b : {CELLS, PARTICLES, CONSTRAINTS, BODIES, BODY_VERTICES, NODE_SHARES, BODY_COLOURS,
                         DRAWN_JOINS, FILLED})
@@ -2003,8 +2181,13 @@ bool GlDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int dist
     f1("haloShade", look.haloShade);
     f1("coreShare", look.coreShare);
     f1("joinShare", look.joinShare);
+    i1("skinShapes", look.skins ? static_cast<int>(look.skins->shapes.size()) : 0);
+    i1("skinTriangles", look.skins ? static_cast<int>(look.skins->triangles.size()) : 0);
+    f1("ambient", look.ambient);
+    f1("tear", SkinSheet::TEAR);
+    f1("discShare", look.discShare);
     gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
-    for (int pass = 0; pass < 3; pass++)
+    for (int pass = 0; pass < DRAW_PASSES; pass++)
     {
         gl.UseProgram(program);
         i1("drawPass", pass);

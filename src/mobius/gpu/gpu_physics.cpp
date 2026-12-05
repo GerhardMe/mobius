@@ -669,7 +669,7 @@ void GpuPhysics::forget()
 }
 
 // ---------------------------------------------------------------------------
-// drawBodies — see BodyDrawer: the three passes of DRAW_MAIN, the camera
+// drawBodies — see BodyDrawer: the four passes of DRAW_MAIN, the camera
 // and the look as uniforms, each body's three colours packed as GLSL unpacks
 // them (red in the lowest byte, as Rgba lies in memory).
 // ---------------------------------------------------------------------------
@@ -692,15 +692,33 @@ bool GpuPhysics::drawBodies(const Look &look, unsigned &buffer, int &vertices)
     if (colours.empty())
         colours.assign(3, 0u);
     fill(BODY_COLOURS, colours.data(), colours.size() * 4);
-    reserve(NODE_SHARES, particleCount * 4);
+    reserve(NODE_SHARES, particleCount * 8); // the shares, then the solid's flags
+    // FILLED: the selected bodies' triangles, then the skins (SkinSheet:
+    // its corners, its triangles, its shapes, its chains), as words.
     const int filledCount = static_cast<int>(look.filled.size() / 3);
-    const int noneFilled = -1;
-    fill(FILLED, filledCount > 0 ? look.filled.data() : &noneFilled, std::max<size_t>(1, look.filled.size()) * sizeof(int));
+    const size_t skinned = look.skins ? look.skins->shapes.size() : 0;
+    std::vector<int32_t> words(look.filled.begin(), look.filled.begin() + 3 * filledCount);
+    if (skinned > 0)
+    {
+        const SkinSheet &sheet = *look.skins;
+        const int32_t *corners = reinterpret_cast<const int32_t *>(sheet.corners.data());
+        const int32_t *triangles = reinterpret_cast<const int32_t *>(sheet.triangles.data());
+        words.insert(words.end(), corners, corners + 6 * sheet.corners.size());
+        words.insert(words.end(), triangles, triangles + 6 * sheet.triangles.size());
+        words.insert(words.end(), sheet.shapes.begin(), sheet.shapes.end());
+        words.insert(words.end(), sheet.chains.begin(), sheet.chains.end());
+    }
+    if (words.empty())
+        words.push_back(-1);
+    fill(FILLED, words.data(), words.size() * sizeof(int32_t));
     const size_t count = 12 * static_cast<size_t>(distanceCount) + 3 * static_cast<size_t>(filledCount) +
-                         3 * static_cast<size_t>(2 * look.dotCorners + look.coreCorners) * particleCount;
+                         3 * static_cast<size_t>(2 * look.dotCorners + look.coreCorners) * particleCount +
+                         static_cast<size_t>(solidVertices(look, particleCount));
     reserve(BODY_VERTICES, count * 16);
-    const size_t threads[3] = {particleCount, constraintCount,
-                               static_cast<size_t>(distanceCount) + particleCount + static_cast<size_t>(filledCount)};
+    const size_t threads[GpuDevice::DRAW_PASSES] = {
+        particleCount, constraintCount, look.skins ? look.skins->triangles.size() : 0,
+        static_cast<size_t>(distanceCount) + particleCount + static_cast<size_t>(filledCount) + skinned +
+            (look.skins ? particleCount : 0)};
     if (!device->draw(look, uniforms(0.0f, 0.0f, 0.0f, 0.0f), distanceCount, filledCount, threads))
         return false;
 #ifndef MOBIUS_NO_GL
@@ -790,6 +808,31 @@ void GpuPhysics::setMotion(const std::vector<ParticleWorld::Motion> &motions)
         patches.insert(patches.end(), {at + static_cast<uint32_t>(offsetof(Particle, velocity) / 4), bits(m.velocity.x),
                                        at + static_cast<uint32_t>(offsetof(Particle, velocity) / 4) + 1, bits(m.velocity.y),
                                        at + static_cast<uint32_t>(offsetof(Particle, inverseMass) / 4), bits(m.inverseMass)});
+    }
+    if (patches.empty())
+        return;
+    fill(PATCHES, patches.data(), patches.size() * 4);
+    GpuUniforms u = uniforms(0.0f, 0.0f, 0.0f, 0.0f);
+    u.patchCount = static_cast<int>(patches.size() / 2);
+    device->begin();
+    dispatch(PATCH, patches.size() / 2, 64, u);
+    device->end();
+}
+
+// setRests: each angle's rest word written by the patch program.
+void GpuPhysics::setRests(const std::vector<std::pair<int, float>> &rests)
+{
+    using Constraint = ParticleWorld::Constraint;
+    constexpr uint32_t CONSTRAINT = 0x80000000u, CONSTRAINT_WORDS = sizeof(Constraint) / 4;
+    std::vector<uint32_t> patches;
+    for (const auto &[c, rest] : rests)
+    {
+        if (c < 0 || c >= constraintCount)
+            continue;
+        uint32_t bits;
+        std::memcpy(&bits, &rest, 4);
+        patches.insert(patches.end(),
+                       {CONSTRAINT | (static_cast<uint32_t>(c) * CONSTRAINT_WORDS + offsetof(Constraint, rest) / 4), bits});
     }
     if (patches.empty())
         return;

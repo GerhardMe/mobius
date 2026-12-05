@@ -20,6 +20,8 @@
 //                                     from the step before's snapshot, as
 //                                     a window reads: ParticleWorld::
 //                                     lateReads)
+//   mobius-check scene.json --skins   (the filled bodies' skins: Skin;
+//                                     runSkinCheck)
 //
 // Without a scene: tools/data/scenes/wormhole.json (the checks' own data,
 // found from the folder it starts in or beside the program). A scene's
@@ -42,7 +44,7 @@ int main(int argc, char **argv)
         return std::string("surfaces");
     };
 
-    bool gpu = false, profile = false, webGpu = false, noWait = false, lateReads = false;
+    bool skins = false, gpu = false, profile = false, webGpu = false, noWait = false, lateReads = false;
     std::vector<std::string> files;
     for (int i = 1; i < argc; i++)
     {
@@ -55,11 +57,15 @@ int main(int argc, char **argv)
             noWait = true;
         else if (a == "--late-reads")
             lateReads = true;
+        else if (a == "--skins")
+            skins = true;
         else if (a == "--profile")
             profile = true;
         else
             files.push_back(a);
     }
+    if (skins && files.size() == 1)
+        return runSkinCheck(files[0], surfacesFor(files[0])) ? 0 : 1;
     if (files.size() == 1 || files.size() == 2)
     {
         const std::string scene = files.size() == 2 ? files[0] : defaultScene, png = files.back();

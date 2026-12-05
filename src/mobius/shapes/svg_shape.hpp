@@ -16,10 +16,39 @@ namespace mobius
 // shape has none) and whether it is hollow (data-hollow: its solid is
 // outside it, as a cave's outline). From Displaced's svg_loader.cpp
 // (loadSvgObject), without what only the game uses: textures, bumps, fog,
-// lights, a creature's parts.
+// lights.
+//
+// A jointed body's (docs/PLAN.md, 9d), as Displaced reads its creature:
+// its parts (<g data-part="name">: each outline the part of the nearest
+// such group round it; part 0 what lies in none), a part's backbone
+// (data-spine="x,y x,y ...", root first: a soft part, a limb) and how the
+// limb behaves (data-limb-*: Limb); named points (an element with
+// data-anchor="name": its corners' middle, not an outline).
 // ---------------------------------------------------------------------------
 struct SvgShape
 {
+    // A limb's physics (Displaced's LimbParams, data-limb-*): how far each
+    // joint bends either way from the spine's shape (bend, radians), its
+    // joints' springs (Hz, root to tip: data-limb-stiffness, one value or
+    // two) and their damping ratio, its drag (1/s) and its density (mass
+    // per unit area of its segments' capsules).
+    struct Limb
+    {
+        float bend = 1.1f, rootHertz = 2.0f, tipHertz = 2.0f, springDamping = 0.3f, drag = 3.0f, density = 0.3f;
+    };
+    struct Part
+    {
+        std::string name;
+        std::vector<Vec2> spine; // empty: rigid
+        Limb limb;
+    };
+    struct Anchor
+    {
+        std::string name;
+        Vec2 at;
+    };
+    std::vector<Part> parts; // [0]: what lies in no part
+    std::vector<Anchor> anchors;
     struct Colour
     {
         uint8_t r = 255, g = 255, b = 255;
@@ -30,6 +59,7 @@ struct SvgShape
         bool closed = false;
         bool hollow = false;
         Colour colour;
+        int part = 0;
         // Twice its area, signed: positive where its corners run from +x
         // towards +y (0 for an open one).
         float area2() const;
@@ -40,6 +70,8 @@ struct SvgShape
     bool load(const std::string &path, float rotation, float scale);
     // The closed outlines' corners (what a lattice fills).
     std::vector<std::vector<Vec2>> loops() const;
+    // Whether any part has a spine (a jointed body: JointedBody).
+    bool jointed() const;
 };
 
 } // namespace mobius

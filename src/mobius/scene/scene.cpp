@@ -439,7 +439,7 @@ Vec2 Scene::chartWay(int triangle, glm::vec3 way) const { return surface.chartDi
 // ---------------------------------------------------------------------------
 // add — see the header.
 // ---------------------------------------------------------------------------
-ParticleBody Scene::add(ParticleWorld &world, const BodySpec &spec) const
+ParticleBody Scene::add(ParticleWorld &world, const BodySpec &spec, std::shared_ptr<const JointedBody> *jointed) const
 {
     const SpacePoint at = spec.start;
     const Vec2 along = spec.way;
@@ -455,10 +455,34 @@ ParticleBody Scene::add(ParticleWorld &world, const BodySpec &spec) const
         surface.frame(spec.place3, x, y);
         const float c = std::cos(spec.rotation), s = std::sin(spec.rotation);
         const Vec2 alongX = surface.chartDirection(tri, x * c + y * s), alongY = surface.chartDirection(tri, y * c - x * s);
+        auto unturned = [&](Vec2 p) { return Vec2{c * p.x + s * p.y, c * p.y - s * p.x}; };
+        if (!spec.outlined() && spec.svg.jointed())
+        {
+            SvgShape drawing = spec.svg;
+            for (SvgShape::Outline &o : drawing.outlines)
+                for (Vec2 &p : o.points)
+                    p = unturned(p);
+            for (SvgShape::Part &part : drawing.parts)
+                for (Vec2 &p : part.spine)
+                    p = unturned(p);
+            for (SvgShape::Anchor &a : drawing.anchors)
+                a.at = unturned(a.at);
+            auto made = std::make_shared<JointedBody>(addJointedBody(
+                world, {tri, surface.chartPoint(spec.place3)}, drawing, spec.spacing, spec.material, alongX, alongY));
+            body = made->rigid;
+            ParticleBody whole = body; // set moving, all of it
+            for (const JointedBody::Limb &limb : made->limbs)
+                whole.particles.insert(whole.particles.end(), limb.particles.begin(), limb.particles.end());
+            setParticleBodyVelocity(world, whole, at, along * spec.speed);
+            if (jointed)
+                *jointed = made;
+            world.setBreaking(body.body, spec.material.breakStretch, spec.material.breakBend, spec.material.breakEnergy);
+            return body;
+        }
         std::vector<std::vector<Vec2>> loops = spec.outlined() ? spec.outlines() : spec.svg.loops();
         for (std::vector<Vec2> &loop : loops)
             for (Vec2 &p : loop)
-                p = {c * p.x + s * p.y, c * p.y - s * p.x};
+                p = unturned(p);
         body = addParticleFill(world, {tri, surface.chartPoint(spec.place3)}, loops, spec.spacing, spec.material,
                                alongX, alongY);
     }
@@ -483,9 +507,11 @@ Scene::Made Scene::populate(ParticleWorld &world) const
 
 void Scene::addTo(ParticleWorld &world, std::shared_ptr<const BodySpec> spec, Made &made) const
 {
-    made.bodies.push_back(add(world, *spec));
+    std::shared_ptr<const JointedBody> jointed;
+    made.bodies.push_back(add(world, *spec, &jointed));
     made.rest.push_back(restOf(world, made.bodies.back(), *spec));
     made.specs.push_back(std::move(spec));
+    made.jointed.push_back(std::move(jointed));
 }
 
 // The parts of a material by name (see the header).

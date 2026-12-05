@@ -221,14 +221,46 @@ bool SvgShape::load(const std::string &path, float rotation, float scale)
         return false;
     }
     const float c = std::cos(rotation), s = std::sin(rotation);
+    auto placed = [&](Vec2 p) { return Vec2{scale * (c * p.x - s * p.y), scale * (s * p.x + c * p.y)}; };
     outlines.clear();
-    std::function<void(pugi::xml_node)> walk = [&](pugi::xml_node node) {
+    parts = {Part{}};
+    anchors.clear();
+    std::function<void(pugi::xml_node, int)> walk = [&](pugi::xml_node node, int part) {
         for (pugi::xml_node child : node.children())
         {
             const std::string tag = child.name();
             if (tag == "g" || tag == "svg")
             {
-                walk(child);
+                int inner = part;
+                if (const char *name = child.attribute("data-part").value(); name[0])
+                {
+                    Part p;
+                    p.name = name;
+                    for (Vec2 q : parsePoints(child.attribute("data-spine").value()))
+                        p.spine.push_back(placed(q));
+                    p.limb.bend = child.attribute("data-limb-bend").as_float(p.limb.bend);
+                    p.limb.springDamping = child.attribute("data-limb-spring-damping").as_float(p.limb.springDamping);
+                    p.limb.drag = child.attribute("data-limb-drag").as_float(p.limb.drag);
+                    p.limb.density = child.attribute("data-limb-density").as_float(p.limb.density);
+                    if (const char *stiffness = child.attribute("data-limb-stiffness").value(); stiffness[0])
+                        if (std::sscanf(stiffness, "%f %f", &p.limb.rootHertz, &p.limb.tipHertz) == 1)
+                            p.limb.tipHertz = p.limb.rootHertz;
+                    inner = static_cast<int>(parts.size());
+                    parts.push_back(p);
+                }
+                walk(child, inner);
+                continue;
+            }
+            if (const char *anchor = child.attribute("data-anchor").value(); anchor[0])
+            {
+                const std::vector<Outline> shapes = elementOutlines(child, tag);
+                if (!shapes.empty() && !shapes[0].points.empty())
+                {
+                    Vec2 sum = {0.0f, 0.0f};
+                    for (Vec2 p : shapes[0].points)
+                        sum = sum + p;
+                    anchors.push_back({anchor, placed(sum * (1.0f / static_cast<float>(shapes[0].points.size())))});
+                }
                 continue;
             }
             for (Outline &o : elementOutlines(child, tag))
@@ -236,7 +268,7 @@ bool SvgShape::load(const std::string &path, float rotation, float scale)
                 std::vector<Vec2> points;
                 for (Vec2 p : o.points)
                 {
-                    const Vec2 q = {scale * (c * p.x - s * p.y), scale * (s * p.x + c * p.y)};
+                    const Vec2 q = placed(p);
                     if (points.empty() || (q - points.back()).lengthSq() > 1e-8f)
                         points.push_back(q);
                 }
@@ -248,13 +280,22 @@ bool SvgShape::load(const std::string &path, float rotation, float scale)
                 o.closed = o.closed && points.size() >= 3;
                 o.colour = shapeColour(child);
                 o.hollow = std::strcmp(inherited(child, "data-hollow"), "true") == 0;
+                o.part = part;
                 outlines.push_back(o);
             }
         }
     };
     pugi::xml_node svg = doc.child("svg");
-    walk(svg ? svg : doc.first_child());
+    walk(svg ? svg : doc.first_child(), 0);
     return true;
+}
+
+bool SvgShape::jointed() const
+{
+    for (const Part &p : parts)
+        if (p.spine.size() >= 2)
+            return true;
+    return false;
 }
 
 std::vector<std::vector<Vec2>> SvgShape::loops() const

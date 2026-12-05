@@ -260,6 +260,178 @@ and WebGPU run; in the demo (its plan, B2b), grabbing, selecting and
 deleting with mouse and touch, on the GPU's physics and the CPU's,
 switched while holding, paused or not, no WebGPU errors.
 
+## 9. Bodies drawn as what they are: skins, and Displaced's creature — planned (2026-12-05)
+
+The aim: Mobius reads jointed bodies (a rigid part, soft limbs, one
+skin) from any SVG that describes them, as many as a project has, and
+moves and draws them as Displaced moves and draws its creature: so
+Displaced's `player.svg` loads as it is and Displaced can hand its
+creature over with little change, and the demo shows it and others. On the way every body gets a solid
+look (the demo's view from far: one shape, no nodes, no gaps), and the
+look stops being only Saddle's network of nodes.
+
+What Displaced does now (its `sim/player_model.*`, `sim/creature.*`,
+`sim/particles/particle_physics.*`):
+
+- The model: an SVG of parts (`data-part`): the rigid head (its skin and
+  the eyes), and four soft limbs, each with a backbone (`data-spine`, root
+  first) and how it behaves (`data-limb-*`); anchors (`data-anchor`:
+  `left-eye`, `right-eye`); textures per shape (`data-texture`).
+- The physics, on Mobius's world: the head a rigid lattice filling its
+  outline with a core particle that alone meets the walls; a limb a
+  particle per spine point (radii from the outline's thickness), distances
+  and ideal angles, its root held to the head, its base segments not
+  meeting the head; muscles (`bendLimb`: each joint's rest angle bent);
+  a held tip (a capped spring to a point fixed to the head); grips (a
+  touching particle welded to a body, or pinned to a wall).
+- The skin (`PlayerModel::computeGeometry`): each limb outline point
+  bound to its nearest spine segment (how far along, how far out, at
+  rest), laid each frame over one smooth curve through the joints (cubic
+  Hermite, tangents halfway between segments, the head's at the root), on
+  the inside of a tight bend drawn in so it never folds; the head's
+  points turn with the head. Out: the outline as edges (eye rays,
+  shadows), with texture frames that keep the texture on the skin.
+- The swimming (`Creature::animate`, `Swim`), walking and the hands from
+  the mouse: the game's, not the engine's.
+
+The plan, a step at a time, each checked:
+
+- **9a. Skins, bound in triangles.** A skin: a body's drawing (its
+  outline loops, holes kept), cut into triangles once, each corner (and
+  each named point) bound to the body's rest triangle it lies in, by its
+  place in it. Each frame: the skin's triangles, outline loops and named
+  points where the particles are (on the surface: each corner from its
+  triangle's particles, set down on the surface), and each corner's place
+  in the drawing (so a texture stays on). CPU first. Every filled body
+  gets one by default (its own outline). Checked: at rest, the skin's
+  points on the drawing's to rounding; moved rigidly, the same.
+  Done, on the CPU: `triangulate` (`shapes/`: loops with holes by the
+  even-odd rule, crossing loops each filled, sides split down to a
+  length), `Skin`, `makeSkin`, `pose` (`particles/skin.hpp`). Where the
+  body breaks the skin tears: a triangle of it is kept only while the
+  body's triangles it is bound to are whole and in one piece.
+  `mobius-check scene.json --skins` measures them. Found: at the start
+  the skins lie 0.0001–0.04 units from the drawing laid at the body's
+  place (the most on the crate over the hump, laid over its curve); the
+  skins' sides stretch at most 0.9% on the wormhole's rigid bodies through
+  its whole run, none turned over; in break.json, once bodies break,
+  under 1.5% on what is kept (before tearing, the struck crate's skin
+  stretched 5000% across its cracks). The drawings cut: areas the
+  drawing's, no triangle the wrong way round or overlapping (squares
+  with holes and an island, the test objects, the ruin). Posing a skin
+  of 600 points takes about 0.3 ms.
+- **9b. Drawn solid.** The demo's two passes for the laid objects (each
+  pixel the shape covering it; then the fill, and an outline where shapes
+  meet) moved into Mobius, for the laid objects and the skins alike: a
+  body one shape, its overlapping parts no inner edge. `BodyDrawer` draws
+  a body solid or as its network, per body. Then on the GPU (WebGPU,
+  OpenGL), the skin moved where the particles are, nothing read back.
+  Checked: pictures beside the CPU's; the demo's far view solid.
+  Done, but for where the passes live: `BodyDrawer::Look::skins` (a
+  `SkinSheet`: the skins drawn solid, flattened) and the bodies' network
+  left out where their colours' alpha is 0; each skin triangle written
+  last, as a shape sample (its shape's number in red and green, its light
+  in blue, alpha 128: what the demo's surface pass writes for a laid
+  shape), raised as a halo, empty where torn (a body's triangle it is
+  bound to parted or stretched past `SkinSheet::TEAR`) — on the CPU
+  (`meshBodies`), OpenGL and WebGPU (the draw program's skin triangles,
+  their data after the selected triangles in FILLED: no binding more).
+  The fill and outline from the samples (the resolve pass) stays the
+  demo's for now. Found on the way: posing from the first particle walked
+  far across the throat for a corner on another particle (515% stretch):
+  now from the particle weighed most; ear clipping dropped corners come
+  into line, leaving T joins (duplicate points), now kept until no ear is
+  left; collinear within float noise (1e-6 of the size²). Binding through
+  a grid (a sheet of 2800 points: 50 → 12 ms). Lattices get a skin of
+  their own triangles' outline. In the demo (its plan): far from WebGPU,
+  WebGL2 and the CPU the same picture to 20 pixels.
+  Redone (2026-12-05), where bodies break: drawn as skin only, a body's
+  crumbs (pieces with no whole triangle left) vanished as it went solid
+  (the struck crate's five pieces, gone), and cracks left jagged gaps. Now
+  a solid body is its skin and discs, one shape: each of its particles
+  that touches a torn triangle, or no whole one, a disc (`discShare`, 1.2,
+  of its radius: past 1/√3 of a spacing, so a piece's discs close up),
+  found by a pass of its own (the draw program's four: the triangles
+  whole or torn marked on their particles, after the shares in
+  NODE_SHARES); its shape's number in its node colour (alpha 0), so the
+  pieces it broke into share it. Whole bodies as before (no discs);
+  pieces chunks with round torn edges, crumbs dots, as the network shows
+  them. Checked: break.json at 4 s and 8 s, solid against network, on the
+  CPU, WebGPU and WebGL2.
+- **9c. Skins bound to a curve.** A chain's skin points bound as
+  Displaced binds them (segment, how far along, how far out), laid over
+  the same smooth curve, with its fold guard; on a surface, the offsets in
+  the tangent plane there. Checked: on a flat surface, against
+  Displaced's `computeGeometry` point by point, the same poses given.
+  Done, on the CPU: `Skin::Chain` (particles, rest spine, the triangle its
+  root turns with, or a hand), `bindToChain`, the curve posed in the chart
+  of the segment's first particle and walked to (`posePoint`); `makeSkin`
+  over parts (each part's loops cut apart; -1 in the body's triangles, c
+  along chain c). Against Displaced's `PlayerModel` (built beside it, its
+  `player.svg`, the same particles given to both, bent up to a radian a
+  joint at random, stretched 5%, the whole turned three ways): all 1092
+  limb outline points within 0.00001 units. Not yet: drawn on the GPU
+  (SkinSheet leaves chain triangles out), checked on a curved surface.
+- **9d. Jointed bodies from any SVG.** Not Displaced's creature as a
+  special case: a general kind of body that any project's SVG describes,
+  as many as it likes, placed in a scene like any other object. The SVG's
+  parts (`data-part`): a part without a spine a rigid lattice filling its
+  outline; a part with one (`data-spine`, root first) a limb, a chain hung
+  from the part its root lies in (its ideal angles, its base not meeting
+  it), behaving as `data-limb-*` says; named points (`data-anchor`); one
+  skin over all its parts, each point bound to the part it lies on (the
+  tail's base to the head). Mobius's SVG reader reads it all, and a scene
+  names the file. The engine's calls on such a body, from Displaced's
+  physics, what is not the game's: muscles (a joint's rest angle bent), a
+  held tip, grips, a part driven (Displaced's head, moved by walking).
+  What drives them (walking, swimming, the mouse) stays with the game.
+  Displaced's `player.svg` is one such file. Checked: Displaced's physics
+  check (`physics_check.cpp`) the same with it.
+  Done (but for grips, and Displaced's check, which waits for 9f):
+  `SvgShape` reads parts, spines, `data-limb-*` and anchors (no longer
+  filling an anchor's shape); `JointedBody` (`particles/jointed_body.hpp`):
+  the rigid parts one lattice (category RIGID), each limb built as
+  Displaced's addLimb builds it (radii, base, masses, root held to the
+  three nearest, the root's angle on the farthest, springs on the
+  segments' inertia), one skin over all of it, the anchors bound;
+  `bendLimb`, `holdLimbTip` (the spring; a game loosens the joints with
+  setAngleSpring, each joint's spring kept). A scene's body whose drawing
+  has spines is one (`Scene::Made::jointed`); tools/data has Displaced's
+  player.svg as creature.svg and scenes/creature.json. Checked against
+  Displaced's PlayerModel from the same file: the same limbs, segments,
+  bases, every radius (to 0.000000); the creature set moving slows under
+  its limbs' drag, steady; every joint bent 0.1: the tips' joints there in
+  10 s, the roots' slowly (the tentacles' spring damping 15, as Displaced
+  has it); an arm's tip held 32 units off reaches its target in 2 s.
+  Its skin at rest on the hump within 0.3 units of the drawing laid from
+  its middle (the walk from a joint instead: the surface's curve). Not
+  Mobius's: the head's core meeting the walls, walking, swimming, the hands'
+  loosened joints, grips (a game's, with distances and springs).
+- **9e. Jointed bodies in the demo.** `player.svg` and a second, different
+  one (to show nothing is special to it) in the demo's assets, placed in a
+  scene, drawn solid (their skin's colours) or as their network up close;
+  grabbed and thrown like any body. Perhaps a slow sway of their limbs
+  (muscles), so they are not limp.
+  Done (in the demo's plan): the creature and two starfish (the demo's
+  tools/gen_starfish.py). For it, in Mobius: a skin's chain corners drawn
+  on the GPU (SkinSheet::chains: the curve laid in the plane of the
+  segment's first particle's chart, the same on the CPU); `setAngles`
+  (rest angles patched on the GPU, nothing fetched: bendLimb each frame);
+  `stepAlone` and `Grab` over several bodies (a jointed body moved whole
+  while paused); and what overlaps at rest kept from meeting (a limb's
+  root meets only the walls; a limb's particle on the rigid part's, as the
+  base; limbs on each other beyond their roots): the starfish's arms,
+  crowded where they leave its middle, otherwise broke it apart at once
+  (strain 56%), the creature as it was (its tentacles meet).
+- **9f. Displaced on it.** Displaced's own copies (skinning, limbs,
+  grips) replaced by Mobius's; its eyes trace the skin's outline, its
+  minimap and body panel draw what Mobius gives. Checked: Displaced's eye
+  strips before and after.
+
+Not Mobius's: textures (Displaced's Perlin skins: Mobius gives where on
+the drawing each point is, the game shades it), the eyes, swimming,
+walking.
+
 ## Later
 
 - Choosing the CPU or the GPU by the world's size: in the browser on the Intel UHD 620 the CPU steps break.json (291 particles) faster than the GPU.

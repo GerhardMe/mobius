@@ -1,4 +1,5 @@
 #pragma once
+#include "mobius/particles/jointed_body.hpp"
 #include "mobius/particles/particle_shapes.hpp"
 #include "mobius/particles/particle_space.hpp"
 #include "mobius/shapes/laid_shapes.hpp"
@@ -38,7 +39,9 @@ namespace mobius
 // towards its +y there, as an object's rotation in Displaced). A body with
 // "file" (an SVG in the objects folder beside the surfaces', "scale" its size) is that drawing
 // filled with particles (addParticleFill), "spacing" apart, drawn as any
-// body is (its particles and their joins).
+// body is (its particles and their joins); a drawing whose parts have
+// spines a jointed body (JointedBody: its rigid parts so filled, its limbs
+// as the drawing says).
 //
 // "objects": drawings laid on the surface as walls (LaidShapes), each
 // { "file": "ruin.svg", "place": [x, y], "rotation": 0, "scale": 1 }.
@@ -101,6 +104,9 @@ struct Scene
     {
         std::vector<ParticleBody> bodies;
         std::vector<std::shared_ptr<const BodySpec>> specs;
+        // Per body, a jointed one's limbs and skin (its drawing has spines:
+        // its ParticleBody the rigid parts'); null for any other.
+        std::vector<std::shared_ptr<const JointedBody>> jointed;
         // Per body, each particle's place as made: its offset from the
         // body's start in the surface's frame there (restOf), to find where
         // the body has moved to (placedSpec).
@@ -186,8 +192,11 @@ struct Scene
     Vec2 chartWay(int triangle, glm::vec3 way) const;
 
     // Adds a body to world as spec says (made, set moving, breaking as its
-    // strength says); its particles. populate: all of them, in order.
-    ParticleBody add(ParticleWorld &world, const BodySpec &spec) const;
+    // strength says); its particles. A drawing with spines is a jointed body
+    // (JointedBody, into jointed if given; its rigid parts' particles
+    // returned, the limbs their own bodies, at rest). populate: all of them,
+    // in order.
+    ParticleBody add(ParticleWorld &world, const BodySpec &spec, std::shared_ptr<const JointedBody> *jointed = nullptr) const;
     Made populate(ParticleWorld &world) const;
     // Adds a body as add does, kept in made with its spec.
     void addTo(ParticleWorld &world, std::shared_ptr<const BodySpec> spec, Made &made) const;

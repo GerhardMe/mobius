@@ -1,6 +1,7 @@
 #include "mobius/gpu/body_mesh.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace mobius
 {
@@ -145,17 +146,18 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
                        c);
         }
     }
-    // Every halo, every join, every core.
+    // Every halo, every join, every core (of the bodies drawn as their
+    // network: node and line colours not of alpha 0).
     for (size_t i = 0; i < points.size(); i++)
     {
         const float distance = mesher.ahead(at[i]);
-        if (points[i].gone || distance <= look.cam.nearZ)
+        if (points[i].gone || distance <= look.cam.nearZ || colourOf(look.nodeColour, points[i].body).a == 0)
             continue;
         mesher.fan(points[i].at, std::max(points[i].radius, 0.5f * look.dotPixels * pixel * distance), look.dotCorners,
                    look.bodyLift * points[i].radius, scaled(colourOf(look.nodeColour, points[i].body), look.haloShade));
     }
     world.forEachDistanceStrain([&](int a, int b, float share) {
-        if (points[a].gone)
+        if (points[a].gone || colourOf(look.lineColour, points[a].body).a == 0)
             return;
         mesher.ribbon(points[a].at, points[b].at, 0.5f * (points[a].radius + points[b].radius),
                       stressed(colourOf(look.lineColour, points[a].body), look.blood, look.calm, share));
@@ -163,12 +165,149 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
     for (size_t i = 0; i < points.size(); i++)
     {
         const float distance = mesher.ahead(at[i]);
-        if (points[i].gone || distance <= look.cam.nearZ)
+        if (points[i].gone || distance <= look.cam.nearZ || colourOf(look.nodeColour, points[i].body).a == 0)
             continue;
         const float r = points[i].radius;
         mesher.fan(points[i].at, std::max(look.coreShare * r, 0.5f * look.dotPixels * pixel * distance), look.coreCorners,
                    (look.bodyLift + 2.0f * look.layerStep) * r,
                    stressed(colourOf(look.nodeColour, points[i].body), look.blood, look.calm, nodeShare[i]));
+    }
+
+    // The skins and the discs of the bodies drawn solid, as shape samples
+    // (BodyDrawer::Look::skins), last.
+    if (!look.skins)
+        return;
+    const SkinSheet &sheet = *look.skins;
+    std::vector<char> whole(sheet.triangles.size());
+    std::vector<uint8_t> touches(points.size(), 0); // 1: a whole triangle, 2: a torn one
+    for (size_t k = 0; k < sheet.triangles.size(); k++)
+    {
+        const SkinSheet::Triangle &t = sheet.triangles[k];
+        const ParticleWorld::Particle &a = points[t.particle[0]], &b = points[t.particle[1]], &c = points[t.particle[2]];
+        const glm::vec3 pa = at[t.particle[0]], pb = at[t.particle[1]], pc = at[t.particle[2]];
+        whole[k] = !a.gone && a.body == b.body && a.body == c.body &&
+                   glm::length(pb - pa) <= SkinSheet::TEAR * t.rest[0] &&
+                   glm::length(pc - pb) <= SkinSheet::TEAR * t.rest[1] &&
+                   glm::length(pa - pc) <= SkinSheet::TEAR * t.rest[2];
+        for (int i : t.particle)
+            touches[i] |= whole[k] ? 1 : 2;
+    }
+    auto sampleAt = [&](uint32_t shape, SpacePoint where, glm::vec3 p) {
+        const glm::vec3 normal = mesher.normalAt(where, space.position(where));
+        const float light = look.ambient + (1.0f - look.ambient) *
+                                               std::fabs(glm::dot(normal, normalizedOrZero(look.cam.eye - p)));
+        return Rgba{static_cast<uint8_t>(shape & 255), static_cast<uint8_t>((shape >> 8) & 255),
+                    static_cast<uint8_t>(std::clamp(light, 0.0f, 1.0f) * 255.0f + 0.5f), 128};
+    };
+    // A chain's corner (SkinSheet::chains): on the curve through its
+    // chain's particles, laid in the plane of its segment's first
+    // particle's chart (Skin's posePoint, the others' 3D offsets laid in).
+    auto word = [&](int32_t at) { return sheet.chains[at]; };
+    auto real = [&](int32_t at) {
+        float f;
+        std::memcpy(&f, &sheet.chains[at], 4);
+        return f;
+    };
+    auto chainPoint = [&](int32_t corner) {
+        const int32_t chain = word(corner), k = word(corner + 1);
+        const float u = real(corner + 2), lx = real(corner + 3), ly = real(corner + 4);
+        const int32_t list = word(chain), n = word(chain + 1), parent = word(chain + 2);
+        float hand = real(chain + 3);
+        auto id = [&](int j) { return word(list + j); };
+        const SpacePoint origin = points[id(k)].at;
+        const glm::vec3 o = at[id(k)];
+        const glm::vec3 ax = space.position({origin.cell, origin.p + Vec2{1.0f, 0.0f}}) - o;
+        const glm::vec3 ay = space.position({origin.cell, origin.p + Vec2{0.0f, 1.0f}}) - o;
+        auto local = [&](glm::vec3 q) { return Vec2{glm::dot(q - o, ax), glm::dot(q - o, ay)}; };
+        auto dir = [&](int j) { return (local(at[id(j + 1)]) - local(at[id(j)])).normalized(); };
+        const Vec2 here = dir(k);
+        const Vec2 b = k + 1 == n - 1 ? here * real(chain + 10) : local(at[id(k + 1)]);
+        Vec2 ta = here;
+        if (k > 0)
+        {
+            const Vec2 mid = dir(k - 1) + here;
+            ta = mid.lengthSq() > 1e-8f ? mid.normalized() : here;
+        }
+        else if (parent >= 0)
+        {
+            const SkinSheet::Triangle &t = sheet.triangles[parent];
+            const Vec2 qa = local(at[t.particle[0]]);
+            const Vec2 cb = local(at[t.particle[1]]) - qa, cc = local(at[t.particle[2]]) - qa;
+            const Vec2 rb = {real(chain + 6), real(chain + 7)}, rc = {real(chain + 8), real(chain + 9)};
+            const Vec2 rest = {real(chain + 4), real(chain + 5)};
+            const float det = rb.x * rc.y - rb.y * rc.x;
+            if (std::fabs(det) > 1e-12f)
+            {
+                const float x = (rest.x * rc.y - rest.y * rc.x) / det, y = (rb.x * rest.y - rb.y * rest.x) / det;
+                const Vec2 now = cb * x + cc * y;
+                if (now.lengthSq() > 1e-12f)
+                    ta = now.normalized();
+                hand = (cb.x * cc.y - cb.y * cc.x) * det < 0.0f ? -1.0f : 1.0f;
+            }
+        }
+        Vec2 tb = here;
+        if (k + 1 < n - 1)
+        {
+            const Vec2 mid = here + dir(k + 1);
+            tb = mid.lengthSq() > 1e-8f ? mid.normalized() : dir(k + 1);
+        }
+        Vec2 d1;
+        float curvature;
+        const Vec2 on = skinCurve({0.0f, 0.0f}, b, ta, tb, u, d1, curvature);
+        const Vec2 along = d1.normalized(), left = Vec2{-along.y, along.x} * hand;
+        float across = ly;
+        const float inward = across * curvature * hand;
+        if (inward > Skin::FOLD_START)
+            across *= (Skin::FOLD_START + Skin::FOLD_EASE * std::tanh((inward - Skin::FOLD_START) / Skin::FOLD_EASE)) /
+                      inward;
+        const Vec2 v = on + along * lx + left * across;
+        return o + ax * v.x + ay * v.y;
+    };
+    for (size_t k = 0; k < sheet.shapes.size(); k++)
+    {
+        const SkinSheet::Corner *corner = &sheet.corners[3 * k];
+        bool drawn = true;
+        glm::vec3 p[3];
+        int body = -1;
+        for (int m = 0; m < 3 && drawn; m++)
+        {
+            const SkinSheet::Corner &c = corner[m];
+            const glm::vec3 pa = at[c.particle[0]];
+            const bool chained = c.triangle < 0;
+            p[m] = chained ? chainPoint(-1 - c.triangle)
+                           : pa + (at[c.particle[1]] - pa) * c.weight[0] + (at[c.particle[2]] - pa) * c.weight[1];
+            const int b = points[c.particle[0]].body;
+            drawn = (chained ? !points[c.particle[0]].gone : whole[c.triangle]) && (m == 0 || b == body) &&
+                    mesher.ahead(p[m]) > look.cam.nearZ;
+            body = b;
+        }
+        if (!drawn)
+        {
+            for (int m = 0; m < 3; m++)
+                mesher.put(glm::vec3(0.0f), {0, 0, 0, 0});
+            continue;
+        }
+        // Lit as the surface under its first corner, raised as a halo.
+        const ParticleWorld::Particle &anchor = points[corner[0].particle[0]];
+        const Rgba sample = sampleAt(static_cast<uint32_t>(sheet.shapes[k]), anchor.at, p[0]);
+        for (int m = 0; m < 3; m++)
+            mesher.put(mesher.raised(p[m], look.bodyLift * anchor.radius), sample);
+    }
+    // A disc (its halo's size) for each particle of a body drawn solid that
+    // touches a torn triangle or no whole one.
+    for (size_t i = 0; i < points.size(); i++)
+    {
+        const Rgba node = colourOf(look.nodeColour, points[i].body);
+        const float distance = mesher.ahead(at[i]);
+        if (points[i].gone || node.a != 0 || (touches[i] & 1 && !(touches[i] & 2)) || distance <= look.cam.nearZ)
+        {
+            for (int v = 0; v < 3 * look.dotCorners; v++)
+                mesher.put(glm::vec3(0.0f), {0, 0, 0, 0});
+            continue;
+        }
+        const uint32_t shape = node.r | static_cast<uint32_t>(node.g) << 8;
+        mesher.fan(points[i].at, std::max(look.discShare * points[i].radius, 0.5f * look.dotPixels * pixel * distance),
+                   look.dotCorners, look.bodyLift * points[i].radius, sampleAt(shape, points[i].at, at[i]));
     }
 }
 

@@ -49,7 +49,7 @@ public:
     void readNow(GpuBuffer b, void *out, size_t bytes) override;
     void collectTimes(double &ms, long &runs) override;
     bool draw(const BodyDrawer::Look &look, const GpuUniforms &u, int distanceCount, int filledCount,
-              const size_t threads[3]) override;
+              const size_t threads[DRAW_PASSES]) override;
     // A buffer (the bodies' triangles, for the host to draw: BODY_VERTICES,
     // made with vertex use: x, y, z floats then RGBA bytes a vertex).
     WGPUBuffer buffer(GpuBuffer b) const { return buffers[b]; }
