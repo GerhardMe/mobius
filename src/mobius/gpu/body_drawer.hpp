@@ -50,6 +50,7 @@ struct Camera3D
 // ---------------------------------------------------------------------------
 struct BodyDrawer
 {
+    static constexpr float LAYER_LIFT = 0.3f;
     struct Look
     {
         Camera3D cam;
@@ -91,6 +92,12 @@ struct BodyDrawer
         // broke off stays, as the network showed it.
         const SkinSheet *skins = nullptr;
         float discShare = 1.2f;
+        // How far the shape samples are raised (units: one for all, not by
+        // each particle's radius as the halos, so a skin's pieces keep
+        // their layers' order however thick the limbs under them), each
+        // layer of a skin LAYER_LIFT of it more (its limbs laid in their
+        // own segments' planes part by a tenth of a unit on a curve).
+        float solidLift = 1.0f;
         float ambient = 0.3f;
     };
     virtual ~BodyDrawer() = default;

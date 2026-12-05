@@ -179,7 +179,7 @@ Skin::Bind Skin::bindToChain(int chain, Vec2 p) const
 // makeSkin — see the header.
 // ---------------------------------------------------------------------------
 Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const ParticleBody &body, const std::vector<Vec2> &rest,
-              float longest)
+              float longest, const std::vector<int> &loopPiece)
 {
     if (body.triangles.empty() || rest.size() != body.particles.size())
         return Skin{};
@@ -214,11 +214,13 @@ Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const ParticleBody &b
             own.push_back(loop);
         }
     }
-    return makeSkin(own, std::vector<int>(own.size(), -1), body, rest, {}, longest);
+    return makeSkin(own, std::vector<int>(own.size(), -1), body, rest, {}, longest,
+                    loops.empty() ? std::vector<int>{} : loopPiece);
 }
 
 Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const std::vector<int> &loopPart, const ParticleBody &body,
-              const std::vector<Vec2> &rest, const std::vector<Skin::Chain> &chains, float longest)
+              const std::vector<Vec2> &rest, const std::vector<Skin::Chain> &chains, float longest,
+              const std::vector<int> &loopPiece)
 {
     Skin skin;
     skin.chains = chains;
@@ -231,25 +233,37 @@ Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const std::vector<int
         for (const std::array<int, 3> &t : body.triangles)
             skin.restTriangles.push_back({at[t[0]], at[t[1]], at[t[2]]});
     }
-    // Each part cut apart, its points and triangles after the others'.
-    std::vector<int> parts;
+    // Each part's each piece cut apart, its points and triangles after the
+    // others'; the pieces numbered in their order.
+    auto pieceOf = [&](size_t k) { return k < loopPiece.size() ? loopPiece[k] : 0; };
+    std::vector<int> order;
     for (size_t k = 0; k < loops.size(); k++)
-        if (std::find(parts.begin(), parts.end(), loopPart[k]) == parts.end())
-            parts.push_back(loopPart[k]);
+        order.push_back(pieceOf(k));
+    std::sort(order.begin(), order.end());
+    order.erase(std::unique(order.begin(), order.end()), order.end());
+    skin.pieces = std::max<int>(1, static_cast<int>(order.size()));
+    std::vector<std::pair<int, int>> groups; // (part, piece)
+    for (size_t k = 0; k < loops.size(); k++)
+        if (std::find(groups.begin(), groups.end(), std::make_pair(loopPart[k], pieceOf(k))) == groups.end())
+            groups.push_back({loopPart[k], pieceOf(k)});
     std::vector<int> pointPart;
-    for (int part : parts)
+    for (const auto &[part, piece] : groups)
     {
         if ((part < 0 && skin.triangles.empty()) || part >= static_cast<int>(chains.size()))
             continue;
         std::vector<std::vector<Vec2>> own;
         for (size_t k = 0; k < loops.size(); k++)
-            if (loopPart[k] == part)
+            if (loopPart[k] == part && pieceOf(k) == piece)
                 own.push_back(loops[k]);
         const Triangulation cut = triangulate(own, longest);
         const int first = static_cast<int>(skin.drawing.points.size());
+        const int numbered = static_cast<int>(std::lower_bound(order.begin(), order.end(), piece) - order.begin());
         skin.drawing.points.insert(skin.drawing.points.end(), cut.points.begin(), cut.points.end());
         for (std::array<int, 3> t : cut.triangles)
+        {
             skin.drawing.triangles.push_back({t[0] + first, t[1] + first, t[2] + first});
+            skin.piece.push_back(numbered);
+        }
         for (std::vector<int> loop : cut.loops)
         {
             for (int &i : loop)
@@ -273,6 +287,14 @@ Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const std::vector<int
 // SkinSheet::add — see the header.
 // ---------------------------------------------------------------------------
 void SkinSheet::add(const Skin &skin, int shape)
+{
+    std::vector<int> pieceShape;
+    for (int p = 0; p < skin.pieces; p++)
+        pieceShape.push_back(shape + p);
+    add(skin, pieceShape);
+}
+
+void SkinSheet::add(const Skin &skin, const std::vector<int> &pieceShape)
 {
     const int32_t first = static_cast<int32_t>(triangles.size());
     for (size_t k = 0; k < skin.triangles.size(); k++)
@@ -316,15 +338,17 @@ void SkinSheet::add(const Skin &skin, int shape)
         cornerAt[i] = static_cast<int32_t>(chains.size());
         chains.insert(chains.end(), {chainAt[b.chain], b.segment, word(b.u), word(b.local.x), word(b.local.y), 0});
     }
-    for (const std::array<int, 3> &t : skin.drawing.triangles)
+    for (size_t k = 0; k < skin.drawing.triangles.size(); k++)
     {
-        for (int i : t)
+        for (int i : skin.drawing.triangles[k])
         {
             const Skin::Bind &b = skin.binds[i];
             corners.push_back({{b.particle[0], b.particle[1], b.particle[2]}, {b.weight[1], b.weight[2]},
                                b.chain >= 0 ? -1 - cornerAt[i] : first + b.triangle});
         }
-        shapes.push_back(shape);
+        const int piece = k < skin.piece.size() ? skin.piece[k] : 0;
+        const int shape = pieceShape.empty() ? 0 : pieceShape[std::min<size_t>(piece, pieceShape.size() - 1)];
+        shapes.push_back((shape & 0xffff) | (piece << 16));
     }
 }
 

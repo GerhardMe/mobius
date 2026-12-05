@@ -60,6 +60,12 @@ struct Skin
     };
     Triangulation drawing; // the drawing's points, its triangles and outline loops
     std::vector<Bind> binds; // per point of the drawing
+    // Per triangle of the drawing its piece: the element of the drawing it
+    // came from (its loops cut apart from the others', even-odd among
+    // themselves), numbered in drawing order from 0, so a host colours
+    // each as drawn, the later over the earlier (a head's eyes on it).
+    std::vector<int> piece;
+    int pieces = 1;
 
     // The body's triangles (world particle indices) and where their
     // corners are at rest, in the drawing's terms.
@@ -94,14 +100,17 @@ struct Skin
 // outline of the body's own triangles (a lattice's). Empty (no binds)
 // where the body has no triangles.
 Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const ParticleBody &body, const std::vector<Vec2> &rest,
-              float longest);
+              float longest, const std::vector<int> &loopPiece = {});
 
 // A skin over parts: each part's loops cut apart (even-odd within a part;
 // parts overlapping, as SVG draws them), loopPart[k] loop k's part: -1
 // bound in the body's triangles (body, rest as above; none: no such part),
-// c at least 0 along chains[c].
+// c at least 0 along chains[c]. loopPiece: each loop's piece (the element
+// it came from: SvgShape::Outline::element; none: all one, cut by the
+// even-odd rule), loops of one piece and part cut together.
 Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const std::vector<int> &loopPart, const ParticleBody &body,
-              const std::vector<Vec2> &rest, const std::vector<Skin::Chain> &chains, float longest);
+              const std::vector<Vec2> &rest, const std::vector<Skin::Chain> &chains, float longest,
+              const std::vector<int> &loopPiece = {});
 
 // The cubic Hermite piece from a to b leaving along unit ta, arriving along
 // unit tb (each scaled by the chord) at u: the point, its first derivative
@@ -153,7 +162,10 @@ struct SkinSheet
     static_assert(sizeof(Corner) == 24 && sizeof(Triangle) == 24, "six 4-byte words each, as the GPU reads them");
     static constexpr float TEAR = 1.5f;
     std::vector<Corner> corners; // three a triangle of a skin
-    std::vector<int32_t> shapes;  // per triangle of a skin (corners / 3): its shape's number
+    // Per triangle of a skin (corners / 3): its shape's number (the low 16
+    // bits) and its layer (the high: its piece, drawn a hair nearer the
+    // eye for each, so the later of overlapping pieces shows).
+    std::vector<int32_t> shapes;
     std::vector<Triangle> triangles;
     // The chains' words, as the GPU reads them (places in it counted from
     // its start). A chain: where its particles' list is, how many, its
@@ -164,8 +176,11 @@ struct SkinSheet
     // offset along and across (Skin::Bind), 0 (6 words).
     std::vector<int32_t> chains;
     static constexpr int CHAIN_WORDS = 12, CHAIN_CORNER_WORDS = 6;
-    // A skin added, drawn as shape number `shape`.
+    // A skin added, its pieces drawn as shape numbers shape, shape + 1, ...;
+    // or each as pieceShape says (pieces of one colour one shape: no edge
+    // drawn between them).
     void add(const Skin &skin, int shape);
+    void add(const Skin &skin, const std::vector<int> &pieceShape);
     void clear()
     {
         corners.clear();

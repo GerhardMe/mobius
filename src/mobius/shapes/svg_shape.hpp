@@ -60,6 +60,11 @@ struct SvgShape
         bool hollow = false;
         Colour colour;
         int part = 0;
+        // The element it came from (in drawing order: a path's loops share
+        // one, its holes cut by the even-odd rule) and its data-texture
+        // (inherited; a game's, as Displaced's skins: "" where none).
+        int element = 0;
+        std::string texture;
         // Twice its area, signed: positive where its corners run from +x
         // towards +y (0 for an open one).
         float area2() const;
