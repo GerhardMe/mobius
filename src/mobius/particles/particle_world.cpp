@@ -350,6 +350,63 @@ void ParticleWorld::step(float dt)
     }
 }
 
+// ---------------------------------------------------------------------------
+// setMotion, stopBody, stepAlone — see the header. Where the GPU's world is
+// newer the motions are patched there (and into the copy here, which reads
+// take its velocities from and its masses are kept in); else changed here
+// and given to the GPU, if any, with the rest before its next step.
+// stepAlone steps with lateReads off (no copy made), puts the others back,
+// then makes the copy, so the copy holds them as they were, not stopped.
+// ---------------------------------------------------------------------------
+void ParticleWorld::setMotion(const std::vector<Motion> &motions)
+{
+    if (motions.empty())
+        return;
+    for (const Motion &m : motions)
+    {
+        points[m.particle].velocity = m.velocity;
+        points[m.particle].inverseMass = m.inverseMass;
+    }
+    if (onGpu)
+        gpu->setMotion(motions);
+    else
+        pointsChanged = true;
+}
+
+void ParticleWorld::stopBody(int body)
+{
+    read();
+    std::vector<Motion> stopped;
+    for (size_t i = 0; i < points.size(); i++)
+        if (points[i].body == body && !points[i].gone)
+            stopped.push_back({static_cast<int>(i), {0.0f, 0.0f}, points[i].inverseMass});
+    setMotion(stopped);
+}
+
+void ParticleWorld::stepAlone(int body, float dt)
+{
+    read();
+    held.clear();
+    letGo.clear();
+    for (size_t i = 0; i < points.size(); i++)
+        if (points[i].body != body && points[i].inverseMass > 0.0f)
+        {
+            held.push_back({static_cast<int>(i), points[i].velocity, 0.0f});
+            letGo.push_back({static_cast<int>(i), points[i].velocity, points[i].inverseMass});
+        }
+    setMotion(held);
+    const bool late = lateReads;
+    lateReads = false;
+    step(dt);
+    lateReads = late;
+    setMotion(letGo);
+    if (late && onGpu)
+    {
+        gpu->snap();
+        looked = false;
+    }
+}
+
 bool ParticleWorld::gpuCanStep() const
 {
     if (!obstacles.empty())
@@ -413,12 +470,13 @@ void ParticleWorld::read() const
     if (looked)
         return;
     ParticleWorld &self = const_cast<ParticleWorld &>(*this);
-    if (!gpu->seen(self.points, self.constraints))
+    const Gpu::Seen seen = gpu->seen(self.points, self.constraints);
+    if (seen == Gpu::SEEN_NONE)
     {
         pull();
         return;
     }
-    self.looked = true;
+    self.looked = seen == Gpu::SEEN_LAST; // (an older one: the last asked for again at the next read)
 }
 
 // ---------------------------------------------------------------------------

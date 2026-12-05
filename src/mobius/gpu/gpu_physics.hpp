@@ -74,9 +74,10 @@ public:
                 const std::vector<int> &dropped, const std::vector<std::pair<int, int>> &bodies) override;
     void forget() override;
     void setSprings(const std::vector<ParticleWorld::Spring> &springs) override;
+    void setMotion(const std::vector<ParticleWorld::Motion> &motions) override;
     void snap() override;
     bool drawBodies(const Look &look, unsigned &buffer, int &vertices) override;
-    bool seen(std::vector<ParticleWorld::Particle> &points,
+    Seen seen(std::vector<ParticleWorld::Particle> &points,
               std::vector<ParticleWorld::Constraint> &constraints) override;
     void download(std::vector<ParticleWorld::Particle> &points,
                   std::vector<ParticleWorld::Constraint> &constraints) override;
@@ -126,7 +127,13 @@ public:
     // window, a page): if they are not back yet they are read a frame
     // later, nothing copied meanwhile (the GPU's list goes on filling), so
     // the CPU never waits for the GPU; when they are read then depends on
-    // the GPU's speed, so runs may differ.
+    // the GPU's speed, so runs may differ. Off, the snapshots do not wait
+    // either: seen reads the newest copy back (none back: none new), and
+    // snap never writes over a copy on its way nor over the newest back (in
+    // the browser a mapping takes two or three frames: each copy made over
+    // the last, none was ever read); a snapshot skipped so is made when a
+    // slot is free, if nothing stepped since (seen), so a paused world's
+    // copy catches up.
     bool waitForBreaks = true;
     static const char *programName(int program);
 
@@ -173,6 +180,12 @@ private:
     // constraints).
     size_t snapPoints[2] = {}, snapConstraints[2] = {};
     int latest = 0, made = 0;
+    // Not waiting (waitForBreaks off): whether a copy was asked into each
+    // slot since forget (it may be on its way), the count `made` it was,
+    // and whether the last was skipped (no slot free: made when one is).
+    bool snapAsked[2] = {}, owed = false;
+    int snapAt[2] = {};
+    int freeSnapSlot();
     // The surface's walls as given (re-given when its walls change: a shape
     // frozen), and the springs this frame.
     const SurfaceParticleSpace *space = nullptr;

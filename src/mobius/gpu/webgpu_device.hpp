@@ -105,6 +105,15 @@ private:
     // A dispatch with these uniform bytes (at most a slot's).
     void dispatchWith(int program, size_t groups, const void *uniforms, size_t bytes);
     Slot slots[SLOTS];
+    // In the browser, a slot's buffer given up while its mapping is still
+    // pending is not unmapped and used again: emdawnwebgpu's unmap of a
+    // pending map rejects it later, and that late rejection forgets the
+    // next mapping's bookkeeping, so the buffer is never unmapped again
+    // ("used in submit while mapped"; seen with a snapshot made each
+    // frame). It is kept here until its mapping settles, then let go
+    // (retire, sweep), and the slot gets a new buffer.
+    std::vector<WGPUBuffer> retired;
+    void sweep();
     // The timestamps: whether the device has them, their query set (two a
     // pass) and the buffer they are resolved into; this run's timed passes
     // and, with profile, each one's program.

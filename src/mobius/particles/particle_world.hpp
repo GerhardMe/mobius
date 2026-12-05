@@ -222,6 +222,30 @@ public:
     // Advances the world by dt seconds.
     void step(float dt);
 
+    // Particles' velocity and inverse mass set outright, each to its own
+    // (Motion), without fetching the GPU's world: patched there if it is
+    // newer (the rest of each particle, its place above all, left as the
+    // GPU has it), else changed here. What a frame may do with the physics
+    // on the GPU without waiting for it.
+    struct Motion
+    {
+        int particle;
+        Vec2 velocity;
+        float inverseMass;
+    };
+    void setMotion(const std::vector<Motion> &motions);
+    // A body stopped: its particles' velocities zeroed (setMotion: nothing
+    // fetched). A held body let go where it was put.
+    void stopBody(int body);
+    // One step of dt with only `body` moving: every other particle held
+    // still for it (its mass taken away, as a fixed particle's, and its
+    // velocity kept aside and put back after), so the body still meets the
+    // walls and the others while time stands for them (a body dragged while
+    // the world is paused). Nothing fetched (setMotion): on the GPU, the
+    // others' velocities put back are those read (with lateReads, the step
+    // before's copy: the same while the world is not stepped otherwise).
+    void stepAlone(int body, float dt);
+
     const std::vector<Particle> &particles() const
     {
         read();
@@ -353,8 +377,10 @@ public:
     // the angles resting on a distance with it, its cost taken from its
     // particles' motion); after each frame only which constraints broke is
     // read, a frame late (nothing waits), and the bookkeeping done here
-    // (the bodies split) is given back as patches (settle). Springs and
-    // obstacles are not on the GPU yet (the window's grab: step 6g).
+    // (the bodies split) is given back as patches (settle). Springs of a
+    // grab's kind step there (setSprings); obstacles and other springs make
+    // a step fall back to the CPU. A particle's velocity and mass can be
+    // set there without fetching (setMotion: a grab let go, stepAlone).
     struct Gpu
     {
         virtual ~Gpu() = default;
@@ -382,13 +408,24 @@ public:
         // particle; each on a particle of its own, no reaction, its target
         // still: the grab's; others step on the CPU).
         virtual void setSprings(const std::vector<Spring> &springs) = 0;
+        // Particles' velocities and inverse masses written (setMotion),
+        // after what was sent before and before the steps to come.
+        virtual void setMotion(const std::vector<Motion> &motions) = 0;
         // A copy of the particles and the angles' last turn made after the
         // step just dispatched (snap), and the last copy read into these
         // (seen: the window draws, then steps, so it was made a frame
-        // before and is done; false if there is none, or it is of other
-        // particles).
+        // before and is done): SEEN_NONE if there is none, or it is of
+        // other particles; SEEN_LAST if the last made was read; SEEN_OLDER
+        // if not without waiting (GpuPhysics::waitForBreaks off), an older
+        // one read or none new (these left as they were): ask again.
+        enum Seen
+        {
+            SEEN_NONE,
+            SEEN_LAST,
+            SEEN_OLDER
+        };
         virtual void snap() = 0;
-        virtual bool seen(std::vector<Particle> &points, std::vector<Constraint> &constraints) = 0;
+        virtual Seen seen(std::vector<Particle> &points, std::vector<Constraint> &constraints) = 0;
         virtual void download(std::vector<Particle> &points, std::vector<Constraint> &constraints) = 0;
     };
     Gpu *gpu = nullptr;
@@ -489,6 +526,7 @@ private:
     void solve(Constraint &c, float h);
     void solveAll(float h);
     std::vector<Spring> springs;
+    std::vector<Motion> held, letGo; // stepAlone's: the others held, then given back
     std::vector<std::pair<int, int>> apart; // bodies that do not meet (lower id first)
     // Per particle, the particles a distance joins it to (they do not meet
     // in contacts).

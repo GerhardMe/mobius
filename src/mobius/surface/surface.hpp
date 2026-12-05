@@ -99,6 +99,14 @@ public:
     // where it lies on that triangle (on its edge too, within a hair, as a
     // point where two triangles meet does): false where it does not.
     bool placeIn(const Place &place, int triangle, Place &out) const;
+    // Where a ray first meets the surface: from `from` along `direction`
+    // (any length: the hit is from + along × direction), the nearest
+    // triangle it crosses (either side facing) beyond `nearest` along it,
+    // the place there and how far along (in direction's lengths: with a
+    // camera's ray one unit ahead per unit of depth, the depth). False if
+    // it meets none. Every triangle is tried (50k: about a millisecond
+    // natively), as a view picks the point under a pointer once a frame.
+    bool pick(glm::vec3 from, glm::vec3 direction, Place &at, float &along, float nearest = 0.0f) const;
     // A frame of unit vectors along the triangle at a place, for laying
     // things on it at true size: x the way the UV layout's +u runs there, y
     // at right angles to it, on the side −v runs (a map's +y, which runs

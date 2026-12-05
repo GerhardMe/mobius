@@ -22,8 +22,8 @@ map maker built on it), which came out of the game Displaced.
 | --- | --- |
 | `src/mobius/mobius.hpp` | the front: one include for what a program needs |
 | `src/mobius/core/` | small shared things: 2D vectors, a thread pool, a JSON reader |
-| `src/mobius/surface/` | the mesh as a surface: a flat chart per triangle, geodesic rays, walls |
-| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes |
+| `src/mobius/surface/` | the mesh as a surface: a flat chart per triangle, geodesic rays, picking (a ray against it), walls |
+| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes, `Grab` (a body held by a pointer) |
 | `src/mobius/shapes/` | SVG drawings laid onto the surface as bodies or walls (cached in `.cache/`) |
 | `src/mobius/scene/` | scene files (JSON): a surface and bodies on it |
 | `src/mobius/gpu/` | the whole step on the GPU (`GpuPhysics`) on OpenGL (`GlDevice`) or WebGPU (`WebGpuDevice`), and the bodies drawn from its buffers (OpenGL) |
@@ -127,6 +127,12 @@ line for line), and `gpu.gpuMs / gpu.timed` is the GPU's own time a step
 so the CPU never waits for the GPU (breaks are then read when they are
 back), and `world.lateReads = true`, so drawing reads the step before's
 snapshot rather than waiting for this one.
+
+A body can be held by a pointer (`Grab`: dragged along the surface by
+capped springs, by a grip or whole, eased so it does not tear, stepped
+alone while the world is paused), the point under the pointer found by
+`Surface::pick` (a ray against the surface). It never waits for the GPU
+(velocities and masses are patched there: `ParticleWorld::setMotion`).
 
 `GpuPhysics` can also write the bodies' triangles into a vertex buffer for
 you to draw, with nothing read back (`drawBodies`; on WebGPU the buffer is

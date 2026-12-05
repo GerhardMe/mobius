@@ -221,6 +221,45 @@ wormhole) unchanged; fill pieces 9407 → 5656 in wormhole; on the cow
 area before and after (1.54 → 1.74: no chart fills it well).
 `LAYING_VERSION` 2.
 
+## 8. Grabbing and picking, never waiting — done (2026-12-05)
+
+What the demo needed to let bodies be grabbed, selected and deleted with
+a pointer, as Saddle does with the mouse:
+
+- `Grab` (`particles/grab.hpp`): Saddle's, ported (a grip pulled by
+  capped, damped springs; the whole body, not turning; eased so it does
+  not tear; while paused, stepped alone). With the physics on the GPU it
+  never waits: it reads as the world gives it (lateReads: the step
+  before's copy), its springs are of the kind the GPU steps, and what
+  Saddle's changed through `particles()` (which fetches the GPU's world)
+  is now patched there: `ParticleWorld::setMotion` (velocities and
+  inverse masses written by the patch program, nothing fetched), on it
+  `stopBody` (a body let go stays) and `stepAlone` (a step with only one
+  body moving: the others' masses taken for it and put back, with their
+  velocities, before the step's copy is made).
+- `Surface::pick`: where a ray first meets the surface, and how far along
+  (Saddle's MapView::pick, every triangle; 50k in about a millisecond).
+- The step before's copy in the browser (`lateReads` with `waitForBreaks`
+  off): reading it waited (WebGPU's map, through JSPI, which a frame
+  cannot), and made each frame over the last, a copy was never back when
+  read (a mapping takes two or three frames there). Now a copy is read
+  only when back, the newest back is never written over (a step's copy is
+  skipped while none is free, and made later if nothing stepped since: a
+  paused world's copy catches up), so reads are a few frames old at
+  worst. The checks, which wait, are as they were.
+- Found: emdawnwebgpu forgets a buffer's mapping when it is unmapped while
+  the mapping is pending and mapped again before the old one's rejection
+  comes back; the buffer is then never unmapped ("used in submit while
+  mapped", every frame once copies were made each frame).
+  `WebGpuDevice` now retires such a buffer (kept until its mapping
+  settles) and gives the slot a new one.
+
+Checked: the timelines (hump, break, wormhole; CPU, OpenGL, WebGPU) the
+same line for line before and after; `--no-wait --late-reads` on OpenGL
+and WebGPU run; in the demo (its plan, B2b), grabbing, selecting and
+deleting with mouse and touch, on the GPU's physics and the CPU's,
+switched while holding, paused or not, no WebGPU errors.
+
 ## Later
 
 - Choosing the CPU or the GPU by the world's size: in the browser on the Intel UHD 620 the CPU steps break.json (291 particles) faster than the GPU.
