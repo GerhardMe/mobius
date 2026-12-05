@@ -21,6 +21,7 @@
 #include "mobius/core/vec2.hpp"
 #include "mobius/gpu/body_mesh.hpp"
 #include "mobius/gpu/gpu_physics.hpp"
+#include "mobius/particles/grab.hpp"
 #include "mobius/particles/particle_shapes.hpp"
 #include "mobius/particles/particle_space.hpp"
 #include "mobius/particles/particle_world.hpp"

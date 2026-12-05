@@ -622,6 +622,7 @@ void WebGpuDevice::collectTimes(double &ms, long &runs)
 void WebGpuDevice::copy(int slot, const std::vector<std::pair<GpuBuffer, size_t>> &parts)
 {
     unmap(slot);
+    sweep();
     Slot &s = slots[slot];
     size_t total = 0;
     for (const auto &part : parts)
@@ -739,7 +740,18 @@ bool WebGpuDevice::read(int slot, size_t offset, void *out, size_t bytes)
 void WebGpuDevice::unmap(int slot)
 {
     Slot &s = slots[slot];
-    if (s.asked)
+#ifdef __EMSCRIPTEN__
+    const bool pending = s.asked && !s.mapped && !s.failed && s.buffer;
+#else
+    const bool pending = false;
+#endif
+    if (pending) // retired (see the header)
+    {
+        retired.push_back(s.buffer);
+        s.buffer = nullptr;
+        s.bytes = 0;
+    }
+    else if (s.asked)
         wgpuBufferUnmap(s.buffer);
     s.asked = s.mapped = s.failed = false;
     s.ticket = 0;
@@ -757,6 +769,26 @@ void WebGpuDevice::readNow(GpuBuffer b, void *out, size_t bytes)
     unmap(NOW);
 }
 
+// The retired buffers whose mappings have settled let go (one mapped
+// unmapped first).
+void WebGpuDevice::sweep()
+{
+    for (size_t k = 0; k < retired.size();)
+    {
+        const WGPUBufferMapState state = wgpuBufferGetMapState(retired[k]);
+        if (state == WGPUBufferMapState_Pending)
+        {
+            k++;
+            continue;
+        }
+        if (state == WGPUBufferMapState_Mapped)
+            wgpuBufferUnmap(retired[k]);
+        wgpuBufferRelease(retired[k]);
+        retired[k] = retired.back();
+        retired.pop_back();
+    }
+}
+
 WebGpuDevice::~WebGpuDevice()
 {
     for (int s = 0; s < SLOTS; s++)
@@ -765,6 +797,8 @@ WebGpuDevice::~WebGpuDevice()
     for (int s = 0; s < SLOTS; s++)
         if (slots[s].buffer)
             wgpuBufferRelease(slots[s].buffer);
+    for (WGPUBuffer b : retired)
+        wgpuBufferRelease(b);
     for (Program &p : programs)
     {
         if (p.group)

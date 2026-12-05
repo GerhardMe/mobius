@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace mobius
@@ -662,6 +663,7 @@ void GpuPhysics::forget()
     device->drop(0);
     flagsAsked = false;
     made = 0; // the snapshots older than what was fetched
+    snapAsked[0] = snapAsked[1] = owed = false;
     const unsigned none = 0;
     device->write(FLAGS, 0, &none, 4);
 }
@@ -732,7 +734,15 @@ void GpuPhysics::setSprings(const std::vector<ParticleWorld::Spring> &list)
 void GpuPhysics::snap()
 {
     using Particle = ParticleWorld::Particle;
-    latest = 1 - latest;
+    int into = 1 - latest;
+    if (!waitForBreaks)
+    {
+        into = freeSnapSlot();
+        owed = into < 0;
+        if (owed)
+            return;
+    }
+    latest = into;
     const size_t pointBytes = particleCount * sizeof(Particle), lastBytes = constraintCount * 4;
     reserve(LAST_TURNS, lastBytes);
     device->begin();
@@ -742,19 +752,87 @@ void GpuPhysics::snap()
     snapPoints[latest] = particleCount;
     snapConstraints[latest] = constraintCount;
     made++;
+    snapAt[latest] = made;
+    snapAsked[latest] = true;
 }
 
-bool GpuPhysics::seen(std::vector<ParticleWorld::Particle> &points, std::vector<ParticleWorld::Constraint> &constraints)
+// Not waiting: the slot a copy may go into: one with none, else the older
+// of two that are back; none (-1) while one is on its way and the other
+// holds the newest back (kept to be read).
+int GpuPhysics::freeSnapSlot()
+{
+    for (int k = 0; k < 2; k++)
+        if (!snapAsked[k])
+            return k;
+    const bool back0 = device->ready(1), back1 = device->ready(2);
+    if (back0 && back1)
+        return snapAt[0] < snapAt[1] ? 0 : 1;
+    return -1;
+}
+
+// setMotion: each particle's three words (velocity, inverse mass) written
+// by the patch program, as settle's.
+void GpuPhysics::setMotion(const std::vector<ParticleWorld::Motion> &motions)
 {
     using Particle = ParticleWorld::Particle;
-    const int before = latest; // the last made: the window draws before it steps again
+    constexpr uint32_t PARTICLE_WORDS = sizeof(Particle) / 4;
+    auto bits = [](float f) {
+        uint32_t u;
+        std::memcpy(&u, &f, 4);
+        return u;
+    };
+    std::vector<uint32_t> patches;
+    for (const ParticleWorld::Motion &m : motions)
+    {
+        if (m.particle < 0 || static_cast<size_t>(m.particle) >= particleCount)
+            continue;
+        const uint32_t at = static_cast<uint32_t>(m.particle) * PARTICLE_WORDS;
+        patches.insert(patches.end(), {at + static_cast<uint32_t>(offsetof(Particle, velocity) / 4), bits(m.velocity.x),
+                                       at + static_cast<uint32_t>(offsetof(Particle, velocity) / 4) + 1, bits(m.velocity.y),
+                                       at + static_cast<uint32_t>(offsetof(Particle, inverseMass) / 4), bits(m.inverseMass)});
+    }
+    if (patches.empty())
+        return;
+    fill(PATCHES, patches.data(), patches.size() * 4);
+    GpuUniforms u = uniforms(0.0f, 0.0f, 0.0f, 0.0f);
+    u.patchCount = static_cast<int>(patches.size() / 2);
+    device->begin();
+    dispatch(PATCH, patches.size() / 2, 64, u);
+    device->end();
+}
+
+// seen: the last copy made (the window draws before it steps again: it is
+// done); not waiting (waitForBreaks off), the last one back of the two.
+ParticleWorld::Gpu::Seen GpuPhysics::seen(std::vector<ParticleWorld::Particle> &points,
+                                          std::vector<ParticleWorld::Constraint> &constraints)
+{
+    using Particle = ParticleWorld::Particle;
+    int before = latest;
+    Seen found = SEEN_LAST;
+    if (!waitForBreaks)
+    {
+        // The copy owed (the world not stepped since it was skipped) made
+        // if it can be now; the newest back read.
+        if (owed && made >= 1)
+            snap();
+        before = -1;
+        for (int k = 0; k < 2; k++)
+            if (snapAsked[k] && device->ready(1 + k) && (before < 0 || snapAt[k] > snapAt[before]))
+                before = k;
+        if (before < 0)
+            return made >= 1 && snapPoints[latest] == points.size() && snapConstraints[latest] == constraints.size()
+                       ? SEEN_OLDER
+                       : SEEN_NONE;
+        if (snapAt[before] != made || owed)
+            found = SEEN_OLDER;
+    }
     if (made < 1 || snapPoints[before] != points.size() || snapConstraints[before] != constraints.size())
-        return false;
+        return SEEN_NONE;
     std::vector<Particle> read(points.size());
     std::vector<float> lasts(constraints.size());
     if (!device->read(1 + before, 0, read.data(), read.size() * sizeof(Particle)) ||
         !device->read(1 + before, read.size() * sizeof(Particle), lasts.data(), lasts.size() * 4))
-        return false;
+        return SEEN_NONE;
     // What the GPU changes only: the world's own bodies, masses and the
     // rest may be newer (its bookkeeping since).
     for (size_t i = 0; i < points.size(); i++)
@@ -765,7 +843,7 @@ bool GpuPhysics::seen(std::vector<ParticleWorld::Particle> &points, std::vector<
     for (size_t k = 0; k < constraints.size(); k++)
         if (constraints[k].kind == ParticleWorld::Kind::Angle)
             constraints[k].last = lasts[k];
-    return true;
+    return found;
 }
 
 void GpuPhysics::download(std::vector<ParticleWorld::Particle> &points,

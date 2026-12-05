@@ -231,6 +231,41 @@ glm::vec3 Surface::position(const Place &place) const
     return positions[t[0]] * place.w0 + positions[t[1]] * place.w1 + positions[t[2]] * place.w2;
 }
 
+// ---------------------------------------------------------------------------
+// pick — see the header: Möller–Trumbore against each triangle, the nearest
+// hit kept (Saddle's MapView::pick, the camera's ray through a pixel).
+// ---------------------------------------------------------------------------
+bool Surface::pick(glm::vec3 from, glm::vec3 direction, Place &at, float &along, float nearest) const
+{
+    float best = 1e30f;
+    for (size_t n = 0; n < triangles.size(); n++)
+    {
+        const std::array<int, 3> &t = triangles[n];
+        const glm::vec3 e1 = positions[t[1]] - positions[t[0]], e2 = positions[t[2]] - positions[t[0]];
+        const glm::vec3 p = glm::cross(direction, e2);
+        const float det = glm::dot(e1, p);
+        if (std::fabs(det) < 1e-12f)
+            continue;
+        const float inv = 1.0f / det;
+        const glm::vec3 s = from - positions[t[0]];
+        const float u = glm::dot(s, p) * inv;
+        if (u < 0.0f || u > 1.0f)
+            continue;
+        const glm::vec3 q = glm::cross(s, e1);
+        const float v = glm::dot(direction, q) * inv;
+        if (v < 0.0f || u + v > 1.0f)
+            continue;
+        const float d = glm::dot(e2, q) * inv;
+        if (d > nearest && d < best)
+        {
+            best = d;
+            at = {static_cast<int>(n), 1.0f - u - v, u, v};
+        }
+    }
+    along = best;
+    return best < 1e30f;
+}
+
 glm::vec3 Surface::normal(const Place &place) const
 {
     const std::array<int, 3> &t = triangles[place.triangle];
