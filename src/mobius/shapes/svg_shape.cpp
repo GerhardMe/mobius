@@ -225,6 +225,7 @@ bool SvgShape::load(const std::string &path, float rotation, float scale)
     outlines.clear();
     parts = {Part{}};
     anchors.clear();
+    int elements = 0;
     std::function<void(pugi::xml_node, int)> walk = [&](pugi::xml_node node, int part) {
         for (pugi::xml_node child : node.children())
         {
@@ -263,6 +264,7 @@ bool SvgShape::load(const std::string &path, float rotation, float scale)
                 }
                 continue;
             }
+            const int element = elements++;
             for (Outline &o : elementOutlines(child, tag))
             {
                 std::vector<Vec2> points;
@@ -281,6 +283,8 @@ bool SvgShape::load(const std::string &path, float rotation, float scale)
                 o.colour = shapeColour(child);
                 o.hollow = std::strcmp(inherited(child, "data-hollow"), "true") == 0;
                 o.part = part;
+                o.element = element;
+                o.texture = inherited(child, "data-texture");
                 outlines.push_back(o);
             }
         }

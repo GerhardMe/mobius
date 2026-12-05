@@ -1518,7 +1518,8 @@ layout(std430, binding = 24) readonly buffer BodyColours { uint bodyColours[]; }
 layout(std430, binding = 25) readonly buffer DrawnJoins { int drawnJoins[]; }; // the distances
 layout(std430, binding = 26) readonly buffer Filled { int filled[]; }; // the selected bodies' triangles, then the skins
 uniform int drawPass, distanceCount, filledCount, sampling, dotCorners, coreCorners, skinShapes, skinTriangles;
-uniform float ambient, tear, discShare;
+uniform float ambient, tear, discShare, solidLift;
+const float LAYER_LIFT = )" + std::to_string(BodyDrawer::LAYER_LIFT) + R"(;
 const float FOLD_START = )" + std::to_string(Skin::FOLD_START) + R"(, FOLD_EASE = )" + std::to_string(Skin::FOLD_EASE) + R"(;
 uniform vec3 eye, camRight, camUp, camBack, blood;
 uniform float outlineShare, outlinePixels, calm, focal, nearZ, lift, linePixels, dotPixels, bodyLift, layerStep, haloShade, coreShare, joinShare;
@@ -1802,9 +1803,10 @@ void skinTriangle(int t)
         return;
     }
     int a = filled[3 * filledCount + 18 * t];
-    float shaped = shapeSample(uint(filled[3 * filledCount + 18 * skinShapes + 6 * skinTriangles + t]), particles[a].cell, p[0]);
+    uint word = uint(filled[3 * filledCount + 18 * skinShapes + 6 * skinTriangles + t]); // its shape's number, its layer
+    float shaped = shapeSample(word & 0xffffu, particles[a].cell, p[0]);
     for (int m = 0; m < 3; m++)
-        putVertex(base + m, raised(p[m], bodyLift * particles[a].radius, 1.0), shaped);
+        putVertex(base + m, raised(p[m], solidLift * (1.0 + LAYER_LIFT * float(word >> 16)), 1.0), shaped);
 }
 // A shape sample (shape's number, light, 128) lit as the surface at
 // (cell, p) faces the eye.
@@ -1836,7 +1838,7 @@ void solidDisc(int i)
     uint shape = uint(node.r * 255.0 + 0.5) | (uint(node.g * 255.0 + 0.5) << 8);
     float radius = particles[i].radius;
     fan(base, cell, at(i), max(discShare * radius, 0.5 * dotPixels * float(sampling) * distance / focal), dotCorners,
-        bodyLift * radius, 1.0, shapeSample(shape, cell, p));
+        solidLift, 1.0, shapeSample(shape, cell, p));
 }
 // A selected body's triangle, filled in its halos' colour, lifted between
 // its outline and its halos.
@@ -2186,6 +2188,7 @@ bool GlDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int dist
     f1("ambient", look.ambient);
     f1("tear", SkinSheet::TEAR);
     f1("discShare", look.discShare);
+    f1("solidLift", look.solidLift);
     gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
     for (int pass = 0; pass < DRAW_PASSES; pass++)
     {

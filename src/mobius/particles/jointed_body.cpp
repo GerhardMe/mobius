@@ -185,7 +185,7 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
     // One skin over it all: the rigid parts in the lattice, each limb along
     // its chain, its root turning with the lattice's triangle nearest it.
     std::vector<std::vector<Vec2>> loops;
-    std::vector<int> loopPart;
+    std::vector<int> loopPart, loopPiece;
     std::vector<Skin::Chain> chains;
     const float hand = x.x * y.y - x.y * y.x < 0.0f ? -1.0f : 1.0f;
     for (size_t l = 0; l < out.limbs.size(); l++)
@@ -206,8 +206,9 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
                 part = static_cast<int>(l);
         loops.push_back(o.points);
         loopPart.push_back(part);
+        loopPiece.push_back(o.element);
     }
-    out.skin = makeSkin(loops, loopPart, out.rigid, rigidRest, chains, spacing);
+    out.skin = makeSkin(loops, loopPart, out.rigid, rigidRest, chains, spacing, loopPiece);
     for (Skin::Chain &chain : out.skin.chains)
     {
         float best = INFINITY;

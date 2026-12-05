@@ -23,11 +23,12 @@ struct Mesher
     std::vector<BodyVertex> &out;
 
     float ahead(glm::vec3 p) const { return -glm::dot(p - look.cam.eye, look.cam.back); }
-    glm::vec3 raised(glm::vec3 p, float units) const
+    glm::vec3 raised(glm::vec3 p, float units, float hairs = 1.0f) const
     {
         const glm::vec3 towards = look.cam.eye - p;
         const float distance = glm::length(towards);
-        return distance > 0.0f ? p + towards * (std::min(units + look.lift * distance, 0.5f * distance) / distance) : p;
+        return distance > 0.0f ? p + towards * (std::min(units + hairs * look.lift * distance, 0.5f * distance) / distance)
+                               : p;
     }
     void put(glm::vec3 p, Rgba c) { out.push_back({p.x, p.y, p.z, c}); }
     // A disc of radius r round `at`: its rim's corners walked out along the
@@ -289,9 +290,12 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
         }
         // Lit as the surface under its first corner, raised as a halo.
         const ParticleWorld::Particle &anchor = points[corner[0].particle[0]];
-        const Rgba sample = sampleAt(static_cast<uint32_t>(sheet.shapes[k]), anchor.at, p[0]);
+        // (Its shape's number and its layer: a hair nearer for each.)
+        const uint32_t word = static_cast<uint32_t>(sheet.shapes[k]);
+        const Rgba sample = sampleAt(word & 0xffff, anchor.at, p[0]);
+        const float lift = look.solidLift * (1.0f + BodyDrawer::LAYER_LIFT * static_cast<float>(word >> 16));
         for (int m = 0; m < 3; m++)
-            mesher.put(mesher.raised(p[m], look.bodyLift * anchor.radius), sample);
+            mesher.put(mesher.raised(p[m], lift), sample);
     }
     // A disc (its halo's size) for each particle of a body drawn solid that
     // touches a torn triangle or no whole one.
@@ -307,7 +311,7 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
         }
         const uint32_t shape = node.r | static_cast<uint32_t>(node.g) << 8;
         mesher.fan(points[i].at, std::max(look.discShare * points[i].radius, 0.5f * look.dotPixels * pixel * distance),
-                   look.dotCorners, look.bodyLift * points[i].radius, sampleAt(shape, points[i].at, at[i]));
+                   look.dotCorners, look.solidLift, sampleAt(shape, points[i].at, at[i]));
     }
 }
 

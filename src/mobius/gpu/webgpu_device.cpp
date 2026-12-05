@@ -558,7 +558,7 @@ bool WebGpuDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int 
         float outlineShare, outlinePixels, calm, focal, nearZ, lift, linePixels, dotPixels, bodyLift, layerStep,
             haloShade, coreShare, joinShare;
         int32_t skinShapes, skinTriangles;
-        float ambient, tear, discShare;
+        float ambient, tear, discShare, solidLift;
     } slot{};
     static_assert(sizeof(Slot) <= UNIFORM_SLOT, "the look fits a uniform slot");
     slot.u = u;
@@ -591,6 +591,7 @@ bool WebGpuDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int 
     slot.ambient = look.ambient;
     slot.tear = SkinSheet::TEAR;
     slot.discShare = look.discShare;
+    slot.solidLift = look.solidLift;
     begin();
     for (int pass = 0; pass < DRAW_PASSES; pass++)
     {

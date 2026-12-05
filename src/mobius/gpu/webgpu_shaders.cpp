@@ -1481,7 +1481,7 @@ struct DrawLook
     bloodR: f32, bloodG: f32, bloodB: f32,
     outlineShare: f32, outlinePixels: f32, calm: f32, focal: f32, nearZ: f32, lift: f32, linePixels: f32,
     dotPixels: f32, bodyLift: f32, layerStep: f32, haloShade: f32, coreShare: f32, joinShare: f32,
-    skinShapes: i32, skinTriangles: i32, ambient: f32, tear: f32, discShare: f32,
+    skinShapes: i32, skinTriangles: i32, ambient: f32, tear: f32, discShare: f32, solidLift: f32,
 }
 @group(1) @binding(0) var<uniform> look: DrawLook;
 @group(0) @binding(4) var<storage, read> breakingWords: array<f32>; // per body: stretch, bend, energy
@@ -1496,6 +1496,7 @@ const REST_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, rest) / 4) + R
 const LINK_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, link) / 4) + R"(;
 const DRAW_COMPRESSION: f32 = 3.0;
 const FOLD_START: f32 = )" + std::to_string(Skin::FOLD_START) + R"(;
+const LAYER_LIFT: f32 = )" + std::to_string(BodyDrawer::LAYER_LIFT) + R"(;
 const FOLD_EASE: f32 = )" + std::to_string(Skin::FOLD_EASE) + R"(;
 fn eye() -> vec3f { return vec3f(look.eyeX, look.eyeY, look.eyeZ); }
 fn camBack() -> vec3f { return vec3f(look.backX, look.backY, look.backZ); }
@@ -1833,9 +1834,10 @@ fn skinTriangle(t: i32)
         return;
     }
     let a = filled[3 * look.filledCount + 18 * t];
-    let shaped = shapeSample(u32(filled[3 * look.filledCount + 18 * look.skinShapes + 6 * look.skinTriangles + t]),
-                             particles[a].cell, p[0]);
-    for (var m = 0; m < 3; m++) { putVertex(base + m, raised(p[m], look.bodyLift * particles[a].radius, 1.0), shaped); }
+    let word = u32(filled[3 * look.filledCount + 18 * look.skinShapes + 6 * look.skinTriangles + t]); // shape, layer
+    let shaped = shapeSample(word & 0xffffu, particles[a].cell, p[0]);
+    let lift = look.solidLift * (1.0 + LAYER_LIFT * f32(word >> 16u));
+    for (var m = 0; m < 3; m++) { putVertex(base + m, raised(p[m], lift, 1.0), shaped); }
 }
 // gl_device.cpp's shapeSample, solidDisc.
 fn shapeSample(shape: u32, cell: i32, p: vec3f) -> f32
@@ -1865,7 +1867,7 @@ fn solidDisc(i: i32)
     let shape = u32(node.r * 255.0 + 0.5) | (u32(node.g * 255.0 + 0.5) << 8u);
     let radius = particles[i].radius;
     fan(base, cell, at(i), max(look.discShare * radius, 0.5 * look.dotPixels * f32(look.sampling) * dist / look.focal),
-        look.dotCorners, look.bodyLift * radius, 1.0, shapeSample(shape, cell, p));
+        look.dotCorners, look.solidLift, 1.0, shapeSample(shape, cell, p));
 }
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) gid: vec3u)

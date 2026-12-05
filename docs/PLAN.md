@@ -423,6 +423,15 @@ The plan, a step at a time, each checked:
   base; limbs on each other beyond their roots): the starfish's arms,
   crowded where they leave its middle, otherwise broke it apart at once
   (strain 56%), the creature as it was (its tentacles meet).
+  Then (2026-12-05) a skin in pieces: each element of its drawing
+  (`SvgShape::Outline::element`, with its `data-texture` name for a game
+  to colour) cut apart and drawn in drawing order, the later on top (a
+  layer each, LAYER_LIFT of `solidLift` higher: one lift for all shape
+  samples, not each particle's radius, under which the creature's thick
+  tentacle roots lifted the earlier piece over the later), a host giving
+  each piece its shape (`SkinSheet::add` with pieceShape: the demo one a
+  colour, so the creature is green with black eyes and no edge between
+  its parts; in debug one a piece, every outline shown).
 - **9f. Displaced on it.** Displaced's own copies (skinning, limbs,
   grips) replaced by Mobius's; its eyes trace the skin's outline, its
   minimap and body panel draw what Mobius gives. Checked: Displaced's eye
