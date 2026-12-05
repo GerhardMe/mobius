@@ -94,10 +94,11 @@ public:
     // since read (milliseconds added up, how many).
     virtual void collectTimes(double &ms, long &runs) = 0;
     // The bodies' triangles written into BODY_VERTICES (GpuPhysics::
-    // drawBodies: the draw program's three passes, the look as its
+    // drawBodies: the draw program's four passes, the look as its
     // uniforms; threads: each pass's); false where the device cannot.
+    static constexpr int DRAW_PASSES = 4;
     virtual bool draw(const BodyDrawer::Look &, const GpuUniforms &, int /*distanceCount*/, int /*filledCount*/,
-                      const size_t /*threads*/[3])
+                      const size_t /*threads*/[DRAW_PASSES])
     {
         return false;
     }

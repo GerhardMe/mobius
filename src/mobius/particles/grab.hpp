@@ -61,8 +61,12 @@ public:
     int particle() const { return held; }
     int heldBody() const { return body; }
     // Holds particle (of world) towards target (the point under the
-    // cursor); whole: the whole body, not turning (see above).
-    void start(ParticleWorld &world, int particle, SpacePoint target, bool whole);
+    // cursor); whole: the whole body, not turning (see above). together:
+    // the bodies its body is part of (a jointed body's rigid part and limbs:
+    // JointedBody::bodies), all of them its whole and moving while paused;
+    // none: its body alone.
+    void start(ParticleWorld &world, int particle, SpacePoint target, bool whole,
+               const std::vector<int> &together = {});
     // Pulls towards a new point.
     void aim(ParticleWorld &world, SpacePoint target);
     // Once a frame: the pull eased to what the grip's joins bear (above).
@@ -79,6 +83,7 @@ public:
 private:
     std::vector<int> springs;
     int held = -1, body = -1;
+    std::vector<int> bodies; // body and those it moves with
     bool whole = false;
     float pull = 1.0f;            // the share of the cap pulled with now (ease)
     std::vector<float> fullForce; // each spring's cap at full pull

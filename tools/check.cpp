@@ -1,5 +1,6 @@
 #include "check.hpp"
 #include "mobius/scene/scene.hpp"
+#include "mobius/particles/skin.hpp"
 #include "png_file.hpp"
 #include "mobius/core/thread_pool.hpp"
 #include "mobius/gpu/gpu_physics.hpp"
@@ -197,4 +198,123 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
     const bool ok = savePng(pngPath, TILE * columns, TILE, rgba);
     printf("%s %s\n", ok ? "Saved" : "Could not save", pngPath.c_str());
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// runSkinCheck — see the header.
+// ---------------------------------------------------------------------------
+bool runSkinCheck(const std::string &scenePath, const std::string &surfacesDir)
+{
+    Scene scene;
+    if (!scene.load(scenePath, surfacesDir))
+        return false;
+    ThreadPool pool;
+    ParticleWorld world(*scene.space);
+    world.pool = &pool;
+    const Scene::Made made = scene.populate(world);
+    const SurfaceParticleSpace &space = *scene.space;
+    std::vector<Skin> skins(made.bodies.size());
+    std::vector<std::vector<float>> turn(made.bodies.size()); // per skin triangle, its turn at the start
+    printf("%s: skins\n", scenePath.c_str());
+    for (size_t b = 0; b < made.bodies.size(); b++)
+    {
+        const Scene::BodySpec &spec = *made.specs[b];
+        const bool drawn = !spec.file.empty() || spec.outlined(); // else its own triangles' outline
+        const auto t0 = std::chrono::steady_clock::now();
+        skins[b] = made.jointed[b] ? made.jointed[b]->skin
+                                   : makeSkin(drawn ? spec.outlines() : std::vector<std::vector<Vec2>>{},
+                                              made.bodies[b], made.rest[b], spec.spacing);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const Skin &skin = skins[b];
+        if (skin.binds.empty())
+            continue;
+        // Where the drawing laid at the body's place puts each point (as
+        // restOf measures the particles: the surface's frame there).
+        glm::vec3 fx, fy;
+        scene.surface.frame(spec.place3, fx, fy);
+        const Vec2 x = scene.surface.chartDirection(spec.place3.triangle, fx),
+                   y = scene.surface.chartDirection(spec.place3.triangle, fy);
+        const SpacePoint start = {spec.place3.triangle, scene.surface.chartPoint(spec.place3)};
+        SkinPose now;
+        pose(skin, world, space, now);
+        float off = 0.0f;
+        for (size_t i = 0; i < skin.drawing.points.size(); i++)
+        {
+            const Vec2 p = skin.drawing.points[i];
+            off = std::max(off, glm::length(now.position[i] - space.position(space.move(start, x * p.x + y * p.y))));
+        }
+        size_t outside = 0;
+        for (const Skin::Bind &bind : skin.binds)
+            outside += bind.weight[0] < 0.0f || bind.weight[1] < 0.0f || bind.weight[2] < 0.0f;
+        printf("  %-20s %4zu points (%zu outside the body's triangles), %4zu triangles, %zu loops; %.1f ms; "
+               "at the start %.4f from the drawing\n",
+               spec.name.c_str(), skin.drawing.points.size(), outside, skin.drawing.triangles.size(),
+               skin.drawing.loops.size(), ms, off);
+    }
+    auto measure = [&](size_t b, const SkinPose &now, float &worst, float &mean, int &turned, int &torn) {
+        const Skin &skin = skins[b];
+        worst = mean = 0.0f;
+        turned = torn = 0;
+        int sides = 0;
+        const bool first = turn[b].empty();
+        for (size_t k = 0; k < skin.drawing.triangles.size(); k++)
+        {
+            const std::array<int, 3> &t = skin.drawing.triangles[k];
+            if (!now.kept[k])
+            {
+                torn++;
+                if (first)
+                    turn[b].push_back(0.0f);
+                continue;
+            }
+            for (int s = 0; s < 3; s++)
+            {
+                const int i = t[s], j = t[(s + 1) % 3];
+                const float drawn = (skin.drawing.points[i] - skin.drawing.points[j]).length();
+                const float off = std::fabs(glm::length(now.position[i] - now.position[j]) / drawn - 1.0f);
+                worst = std::max(worst, off);
+                mean += off;
+                sides++;
+            }
+            const MeshCell &cell = space.mesh()[now.at[t[0]].cell];
+            const glm::vec3 up = glm::cross(cell.x, cell.y);
+            const float sign = glm::dot(glm::cross(now.position[t[1]] - now.position[t[0]],
+                                                   now.position[t[2]] - now.position[t[0]]), up);
+            if (first)
+                turn[b].push_back(sign);
+            else if ((sign > 0.0f) != (turn[b][k] > 0.0f))
+                turned++;
+        }
+        mean = sides ? mean / sides : 0.0f;
+    };
+    int moment = 0;
+    const int frames = static_cast<int>(std::lround(scene.duration / FRAME));
+    for (int f = 0; f <= frames; f++)
+    {
+        const float t = static_cast<float>(f) * FRAME;
+        if (moment < static_cast<int>(scene.moments.size()) && t + 0.5f * FRAME >= scene.moments[moment])
+        {
+            moment++;
+            printf("  t %4.1f\n", t);
+            for (size_t b = 0; b < skins.size(); b++)
+            {
+                if (skins[b].binds.empty())
+                    continue;
+                SkinPose now;
+                const auto t0 = std::chrono::steady_clock::now();
+                pose(skins[b], world, space, now);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                float worst, mean;
+                int turned, torn;
+                measure(b, now, worst, mean, turned, torn);
+                printf("    %-20s stretch worst %6.2f%% mean %5.2f%%  turned over %d  torn %d of %zu  (%.2f ms)\n",
+                       made.specs[b]->name.c_str(), 100.0f * worst, 100.0f * mean, turned, torn,
+                       skins[b].drawing.triangles.size(), ms);
+            }
+        }
+        if (f == frames)
+            break;
+        world.step(FRAME);
+    }
+    return true;
 }

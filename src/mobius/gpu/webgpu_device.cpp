@@ -545,7 +545,7 @@ void WebGpuDevice::end()
 // its order).
 // ---------------------------------------------------------------------------
 bool WebGpuDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int distanceCount, int filledCount,
-                        const size_t threads[3])
+                        const size_t threads[DRAW_PASSES])
 {
     if (!programs[GpuPhysics::DRAW].pipeline)
         return false;
@@ -557,6 +557,8 @@ bool WebGpuDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int 
         float eye[3], right[3], up[3], back[3], blood[3];
         float outlineShare, outlinePixels, calm, focal, nearZ, lift, linePixels, dotPixels, bodyLift, layerStep,
             haloShade, coreShare, joinShare;
+        int32_t skinShapes, skinTriangles;
+        float ambient, tear, discShare;
     } slot{};
     static_assert(sizeof(Slot) <= UNIFORM_SLOT, "the look fits a uniform slot");
     slot.u = u;
@@ -584,8 +586,13 @@ bool WebGpuDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int 
     slot.haloShade = look.haloShade;
     slot.coreShare = look.coreShare;
     slot.joinShare = look.joinShare;
+    slot.skinShapes = look.skins ? static_cast<int32_t>(look.skins->shapes.size()) : 0;
+    slot.skinTriangles = look.skins ? static_cast<int32_t>(look.skins->triangles.size()) : 0;
+    slot.ambient = look.ambient;
+    slot.tear = SkinSheet::TEAR;
+    slot.discShare = look.discShare;
     begin();
-    for (int pass = 0; pass < 3; pass++)
+    for (int pass = 0; pass < DRAW_PASSES; pass++)
     {
         slot.drawPass = pass;
         dispatchWith(GpuPhysics::DRAW, (threads[pass] + 127) / 128, &slot, sizeof slot);

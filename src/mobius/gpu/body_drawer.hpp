@@ -1,4 +1,5 @@
 #pragma once
+#include "mobius/particles/skin.hpp"
 #include <cstdint>
 #include <glm/geometric.hpp>
 #include <glm/vec3.hpp>
@@ -71,12 +72,41 @@ struct BodyDrawer
         // filled in their halos' colour over the outline, so it shows only
         // round the edge, not in the gaps between halos.
         std::vector<int> filled;
+        // Bodies drawn solid (docs/PLAN.md, 9b): their skins (SkinSheet;
+        // none: null), each triangle of one written as a shape sample: its
+        // colour's bytes its shape's number (red low, green high), its
+        // light (blue: ambient, and the rest by how squarely the surface
+        // there faces the eye, either side) and 128 (alpha: a shape, as the
+        // laid shapes' samples are marked), raised as the halos are; for a
+        // host that resolves shapes into fills and outlines (the demo's
+        // resolve pass) after drawing them with the surface. A body drawn
+        // solid is not drawn as its network: its node colour's alpha 0 (no
+        // halos, no cores; its red and green then its shape's number) and
+        // its line colour's (no joins). Where it has broken it is drawn as
+        // its skin and discs: each of its particles that touches a torn
+        // triangle of the skin's body, or no whole one (a crumb), a disc
+        // (discShare of its radius: past 1/√3 of the spacing at a spacing
+        // twice the radius, so a piece's discs close up; at least the
+        // halo's size) in the same shape, so torn edges are round and what
+        // broke off stays, as the network showed it.
+        const SkinSheet *skins = nullptr;
+        float discShare = 1.2f;
+        float ambient = 0.3f;
     };
     virtual ~BodyDrawer() = default;
     // The triangles written: their buffer (an OpenGL buffer name; 0 on
     // WebGPU: GpuPhysics::gpuDevice's buffer(BODY_VERTICES)) and how many
-    // vertices; false if it cannot (draw on the CPU: meshBodies).
+    // vertices, the shape samples last where look.skins is given: 3 a
+    // triangle of the skins (look.skins->shapes.size() of them), then 3 ×
+    // dotCorners a particle (its disc), those not drawn (torn, behind the
+    // camera, no disc) empty: all at 0; false if it cannot (draw on the
+    // CPU: meshBodies).
     virtual bool drawBodies(const Look &look, unsigned &buffer, int &vertices) = 0;
+    // How many of those are shape samples (the last).
+    static int solidVertices(const Look &look, size_t particles)
+    {
+        return look.skins ? static_cast<int>(3 * look.skins->shapes.size() + 3 * look.dotCorners * particles) : 0;
+    }
 };
 
 } // namespace mobius

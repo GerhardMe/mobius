@@ -351,7 +351,7 @@ void ParticleWorld::step(float dt)
 }
 
 // ---------------------------------------------------------------------------
-// setMotion, stopBody, stepAlone — see the header. Where the GPU's world is
+// setMotion, setAngles, stopBody, stepAlone — see the header. Where the GPU's world is
 // newer the motions are patched there (and into the copy here, which reads
 // take its velocities from and its masses are kept in); else changed here
 // and given to the GPU, if any, with the rest before its next step.
@@ -373,6 +373,18 @@ void ParticleWorld::setMotion(const std::vector<Motion> &motions)
         pointsChanged = true;
 }
 
+void ParticleWorld::setAngles(const std::vector<std::pair<int, float>> &rests)
+{
+    if (rests.empty())
+        return;
+    for (const auto &[c, rest] : rests)
+        constraints[c].rest = rest;
+    if (onGpu)
+        gpu->setRests(rests);
+    else
+        constraintsChanged = true;
+}
+
 void ParticleWorld::stopBody(int body)
 {
     read();
@@ -383,13 +395,13 @@ void ParticleWorld::stopBody(int body)
     setMotion(stopped);
 }
 
-void ParticleWorld::stepAlone(int body, float dt)
+void ParticleWorld::stepAlone(const std::vector<int> &bodies, float dt)
 {
     read();
     held.clear();
     letGo.clear();
     for (size_t i = 0; i < points.size(); i++)
-        if (points[i].body != body && points[i].inverseMass > 0.0f)
+        if (std::find(bodies.begin(), bodies.end(), points[i].body) == bodies.end() && points[i].inverseMass > 0.0f)
         {
             held.push_back({static_cast<int>(i), points[i].velocity, 0.0f});
             letGo.push_back({static_cast<int>(i), points[i].velocity, points[i].inverseMass});

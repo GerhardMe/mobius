@@ -193,6 +193,10 @@ public:
         constraints[constraint].rest = rest;
         constraintsChanged = true;
     }
+    // Rest angles for several angle constraints (constraint, radians) at
+    // once, as setAngle, but nothing fetched from the GPU (patched there, as
+    // setMotion): what a body's muscles set each frame (bendLimb).
+    void setAngles(const std::vector<std::pair<int, float>> &rests);
     float restAngle(int constraint) const
     {
         read();
@@ -244,7 +248,9 @@ public:
     // the world is paused). Nothing fetched (setMotion): on the GPU, the
     // others' velocities put back are those read (with lateReads, the step
     // before's copy: the same while the world is not stepped otherwise).
-    void stepAlone(int body, float dt);
+    void stepAlone(int body, float dt) { stepAlone(std::vector<int>{body}, dt); }
+    // The same with several bodies moving (a jointed body's parts).
+    void stepAlone(const std::vector<int> &bodies, float dt);
 
     const std::vector<Particle> &particles() const
     {
@@ -411,6 +417,8 @@ public:
         // Particles' velocities and inverse masses written (setMotion),
         // after what was sent before and before the steps to come.
         virtual void setMotion(const std::vector<Motion> &motions) = 0;
+        // Angle constraints' rest angles written (setAngles), as setMotion.
+        virtual void setRests(const std::vector<std::pair<int, float>> &rests) = 0;
         // A copy of the particles and the angles' last turn made after the
         // step just dispatched (snap), and the last copy read into these
         // (seen: the window draws, then steps, so it was made a frame

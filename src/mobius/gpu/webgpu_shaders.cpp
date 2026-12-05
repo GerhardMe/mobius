@@ -1481,6 +1481,7 @@ struct DrawLook
     bloodR: f32, bloodG: f32, bloodB: f32,
     outlineShare: f32, outlinePixels: f32, calm: f32, focal: f32, nearZ: f32, lift: f32, linePixels: f32,
     dotPixels: f32, bodyLift: f32, layerStep: f32, haloShade: f32, coreShare: f32, joinShare: f32,
+    skinShapes: i32, skinTriangles: i32, ambient: f32, tear: f32, discShare: f32,
 }
 @group(1) @binding(0) var<uniform> look: DrawLook;
 @group(0) @binding(4) var<storage, read> breakingWords: array<f32>; // per body: stretch, bend, energy
@@ -1488,12 +1489,14 @@ struct DrawLook
 @group(0) @binding(23) var<storage, read_write> nodeShares: array<atomic<u32>>;
 @group(0) @binding(24) var<storage, read> bodyColours: array<u32>; // per body: line, node, outline
 @group(0) @binding(25) var<storage, read> drawnJoins: array<i32>; // the distances
-@group(0) @binding(26) var<storage, read> filled: array<i32>; // the selected bodies' triangles
+@group(0) @binding(26) var<storage, read> filled: array<i32>; // the selected bodies' triangles, then the skins
 const KIND_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, kind) / 4) + R"(;
 const A_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, a) / 4) + R"(;
 const REST_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, rest) / 4) + R"(;
 const LINK_WORD: i32 = )" + n(offsetof(ParticleWorld::Constraint, link) / 4) + R"(;
 const DRAW_COMPRESSION: f32 = 3.0;
+const FOLD_START: f32 = )" + std::to_string(Skin::FOLD_START) + R"(;
+const FOLD_EASE: f32 = )" + std::to_string(Skin::FOLD_EASE) + R"(;
 fn eye() -> vec3f { return vec3f(look.eyeX, look.eyeY, look.eyeZ); }
 fn camBack() -> vec3f { return vec3f(look.backX, look.backY, look.backZ); }
 fn word(k: i32, w: i32) -> i32 { return i32(constraintWords[k * CONSTRAINT_WORDS + w]); }
@@ -1600,7 +1603,7 @@ fn ribbon(q: i32)
         share = select(-strain / (DRAW_COMPRESSION * stretch), strain / stretch, strain > 0.0);
     }
     let colour = packColour(stressed(colourOf(particles[a].body, 0).rgb, share));
-    if (ahead(pa) <= look.nearZ || ahead(pb) <= look.nearZ)
+    if (ahead(pa) <= look.nearZ || ahead(pb) <= look.nearZ || colourOf(particles[a].body, 0).a == 0.0)
     {
         empty(base, 12);
         return;
@@ -1658,6 +1661,12 @@ fn drawDisc(i: i32)
             particles[i].radius + max(look.outlineShare * particles[i].radius, look.outlinePixels * f32(look.sampling) * dist / look.focal),
             look.dotCorners, (look.bodyLift - look.layerStep) * particles[i].radius, 1.0, packColour(rim.rgb));
     }
+    if (colourOf(particles[i].body, 1).a == 0.0) // drawn solid
+    {
+        empty(halo, 3 * look.dotCorners);
+        empty(core, 3 * look.coreCorners);
+        return;
+    }
     let c = colourOf(particles[i].body, 1).rgb;
     let least = 0.5 * look.dotPixels * f32(look.sampling) * dist / look.focal;
     let radius = particles[i].radius;
@@ -1680,13 +1689,204 @@ fn fillTriangle(t: i32)
         putVertex(base + c, spot, colour);
     }
 }
+// The skins (gl_device.cpp's skinWhole, skinTriangle).
+fn skinWhole(t: i32) -> bool
+{
+    let w = 3 * look.filledCount + 18 * look.skinShapes + 6 * t;
+    let a = filled[w];
+    let b = filled[w + 1];
+    let c = filled[w + 2];
+    if (particles[a].gone != 0u || particles[a].body != particles[b].body || particles[a].body != particles[c].body)
+    {
+        return false;
+    }
+    let pa = position(particles[a].cell, at(a));
+    let pb = position(particles[b].cell, at(b));
+    let pc = position(particles[c].cell, at(c));
+    return length(pb - pa) <= look.tear * bitcast<f32>(filled[w + 3]) &&
+           length(pc - pb) <= look.tear * bitcast<f32>(filled[w + 4]) &&
+           length(pa - pc) <= look.tear * bitcast<f32>(filled[w + 5]);
+}
+// A chain's corner (gl_device.cpp's chainPoint).
+fn chainAt(j: i32, list: i32) -> vec3f
+{
+    let i = filled[list + j];
+    return position(particles[i].cell, at(i));
+}
+fn laidIn(q: vec3f, o: vec3f, ax: vec3f, ay: vec3f) -> vec2f { return vec2f(dot(q - o, ax), dot(q - o, ay)); }
+fn curvePoint(a: vec2f, b: vec2f, ta: vec2f, tb: vec2f, u: f32, d1: ptr<function, vec2f>, curvature: ptr<function, f32>) -> vec2f
+{
+    let chord = length(b - a);
+    let ma = ta * chord;
+    let mb = tb * chord;
+    let u2 = u * u;
+    let u3 = u2 * u;
+    let point = a * (2.0 * u3 - 3.0 * u2 + 1.0) + ma * (u3 - 2.0 * u2 + u) + b * (-2.0 * u3 + 3.0 * u2) + mb * (u3 - u2);
+    *d1 = a * (6.0 * u2 - 6.0 * u) + ma * (3.0 * u2 - 4.0 * u + 1.0) + b * (-6.0 * u2 + 6.0 * u) + mb * (3.0 * u2 - 2.0 * u);
+    let d2 = a * (12.0 * u - 6.0) + ma * (6.0 * u - 4.0) + b * (-12.0 * u + 6.0) + mb * (6.0 * u - 2.0);
+    let speed = length(*d1);
+    *curvature = 0.0;
+    if (speed > 1e-6) { *curvature = ((*d1).x * d2.y - (*d1).y * d2.x) / (speed * speed * speed); }
+    return point;
+}
+fn chainPoint(rel: i32) -> vec3f
+{
+    let base = 3 * look.filledCount + 18 * look.skinShapes + 6 * look.skinTriangles + look.skinShapes;
+    let corner = base + rel;
+    let chain = base + filled[corner];
+    let k = filled[corner + 1];
+    let u = bitcast<f32>(filled[corner + 2]);
+    let lx = bitcast<f32>(filled[corner + 3]);
+    let ly = bitcast<f32>(filled[corner + 4]);
+    let list = base + filled[chain];
+    let n = filled[chain + 1];
+    let parent = filled[chain + 2];
+    var hand = bitcast<f32>(filled[chain + 3]);
+    let first = filled[list + k];
+    let cell = particles[first].cell;
+    let o = position(cell, at(first));
+    let ax = axisX(cell);
+    let ay = axisY(cell);
+    let here = normalize(laidIn(chainAt(k + 1, list), o, ax, ay) - laidIn(chainAt(k, list), o, ax, ay));
+    var b = laidIn(chainAt(k + 1, list), o, ax, ay);
+    if (k + 1 == n - 1) { b = here * bitcast<f32>(filled[chain + 10]); }
+    var ta = here;
+    if (k > 0)
+    {
+        let mid = normalize(laidIn(chainAt(k, list), o, ax, ay) - laidIn(chainAt(k - 1, list), o, ax, ay)) + here;
+        if (dot(mid, mid) > 1e-8) { ta = normalize(mid); }
+    }
+    else if (parent >= 0)
+    {
+        let w = 3 * look.filledCount + 18 * look.skinShapes + 6 * parent;
+        let pa = filled[w];
+        let pb = filled[w + 1];
+        let pc = filled[w + 2];
+        let qa = laidIn(position(particles[pa].cell, at(pa)), o, ax, ay);
+        let cb = laidIn(position(particles[pb].cell, at(pb)), o, ax, ay) - qa;
+        let cc = laidIn(position(particles[pc].cell, at(pc)), o, ax, ay) - qa;
+        let rb = vec2f(bitcast<f32>(filled[chain + 6]), bitcast<f32>(filled[chain + 7]));
+        let rc = vec2f(bitcast<f32>(filled[chain + 8]), bitcast<f32>(filled[chain + 9]));
+        let rest = vec2f(bitcast<f32>(filled[chain + 4]), bitcast<f32>(filled[chain + 5]));
+        let det = rb.x * rc.y - rb.y * rc.x;
+        if (abs(det) > 1e-12)
+        {
+            let x = (rest.x * rc.y - rest.y * rc.x) / det;
+            let y = (rb.x * rest.y - rb.y * rest.x) / det;
+            let now = cb * x + cc * y;
+            if (dot(now, now) > 1e-12) { ta = normalize(now); }
+            hand = select(1.0, -1.0, (cb.x * cc.y - cb.y * cc.x) * det < 0.0);
+        }
+    }
+    var tb = here;
+    if (k + 1 < n - 1)
+    {
+        let next = normalize(laidIn(chainAt(k + 2, list), o, ax, ay) - laidIn(chainAt(k + 1, list), o, ax, ay));
+        let mid = here + next;
+        tb = next;
+        if (dot(mid, mid) > 1e-8) { tb = normalize(mid); }
+    }
+    var d1 = vec2f(0.0);
+    var curvature = 0.0;
+    let on = curvePoint(vec2f(0.0), b, ta, tb, u, &d1, &curvature);
+    let along = normalize(d1);
+    let left = vec2f(-along.y, along.x) * hand;
+    var across = ly;
+    let inward = across * curvature * hand;
+    if (inward > FOLD_START) { across *= (FOLD_START + FOLD_EASE * tanh((inward - FOLD_START) / FOLD_EASE)) / inward; }
+    let v = on + along * lx + left * across;
+    return o + ax * v.x + ay * v.y;
+}
+fn skinTriangle(t: i32)
+{
+    let base = 6 * look.dotCorners * look.count + 3 * look.filledCount + 12 * look.distanceCount +
+               3 * look.coreCorners * look.count + 3 * t;
+    var p: array<vec3f, 3>;
+    var drawn = true;
+    var body = -1;
+    for (var m = 0; m < 3 && drawn; m++)
+    {
+        let w = 3 * look.filledCount + 18 * t + 6 * m;
+        let a = filled[w];
+        let b = filled[w + 1];
+        let c = filled[w + 2];
+        let tri = filled[w + 5];
+        let pa = position(particles[a].cell, at(a));
+        var whole = false;
+        if (tri < 0)
+        {
+            p[m] = chainPoint(-1 - tri);
+            whole = particles[a].gone == 0u;
+        }
+        else
+        {
+            p[m] = pa + (position(particles[b].cell, at(b)) - pa) * bitcast<f32>(filled[w + 3]) +
+                   (position(particles[c].cell, at(c)) - pa) * bitcast<f32>(filled[w + 4]);
+            whole = skinWhole(tri);
+        }
+        drawn = whole && (m == 0 || particles[a].body == body) && ahead(p[m]) > look.nearZ;
+        body = particles[a].body;
+    }
+    if (!drawn)
+    {
+        empty(base, 3);
+        return;
+    }
+    let a = filled[3 * look.filledCount + 18 * t];
+    let shaped = shapeSample(u32(filled[3 * look.filledCount + 18 * look.skinShapes + 6 * look.skinTriangles + t]),
+                             particles[a].cell, p[0]);
+    for (var m = 0; m < 3; m++) { putVertex(base + m, raised(p[m], look.bodyLift * particles[a].radius, 1.0), shaped); }
+}
+// gl_device.cpp's shapeSample, solidDisc.
+fn shapeSample(shape: u32, cell: i32, p: vec3f) -> f32
+{
+    let normal = cross(axisX(cell), axisY(cell));
+    let l = length(normal);
+    let toEye = length(eye() - p);
+    var facing = 0.0;
+    if (l > 0.0 && toEye > 0.0) { facing = dot(normal / l, (eye() - p) / toEye); }
+    let light = clamp(look.ambient + (1.0 - look.ambient) * abs(facing), 0.0, 1.0);
+    return bitcast<f32>((shape & 255u) | (((shape >> 8u) & 255u) << 8u) | (u32(light * 255.0 + 0.5) << 16u) | (128u << 24u));
+}
+fn solidDisc(i: i32)
+{
+    let base = 6 * look.dotCorners * look.count + 3 * look.filledCount + 12 * look.distanceCount +
+               3 * look.coreCorners * look.count + 3 * look.skinShapes + 3 * look.dotCorners * i;
+    let node = colourOf(particles[i].body, 1);
+    let flags = atomicLoad(&nodeShares[look.count + i]);
+    let cell = particles[i].cell;
+    let p = position(cell, at(i));
+    let dist = ahead(p);
+    if (particles[i].gone != 0u || node.a != 0.0 || ((flags & 2u) == 0u && (flags & 1u) != 0u) || dist <= look.nearZ)
+    {
+        empty(base, 3 * look.dotCorners);
+        return;
+    }
+    let shape = u32(node.r * 255.0 + 0.5) | (u32(node.g * 255.0 + 0.5) << 8u);
+    let radius = particles[i].radius;
+    fan(base, cell, at(i), max(look.discShare * radius, 0.5 * look.dotPixels * f32(look.sampling) * dist / look.focal),
+        look.dotCorners, look.bodyLift * radius, 1.0, shapeSample(shape, cell, p));
+}
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) gid: vec3u)
 {
     let q = i32(gid.x);
     if (look.drawPass == 0)
     {
-        if (q < look.count) { atomicStore(&nodeShares[q], 0u); }
+        if (q < look.count)
+        {
+            atomicStore(&nodeShares[q], 0u);
+            atomicStore(&nodeShares[look.count + q], 0u);
+        }
+    }
+    else if (look.drawPass == 2)
+    {
+        if (q < look.skinTriangles)
+        {
+            let w = 3 * look.filledCount + 18 * look.skinShapes + 6 * q;
+            let flag = select(2u, 1u, skinWhole(q));
+            for (var c = 0; c < 3; c++) { atomicOr(&nodeShares[look.count + filled[w + c]], flag); }
+        }
     }
     else if (look.drawPass == 1)
     {
@@ -1703,6 +1903,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u)
     else if (q < look.distanceCount) { ribbon(q); }
     else if (q < look.distanceCount + look.count) { drawDisc(q - look.distanceCount); }
     else if (q < look.distanceCount + look.count + look.filledCount) { fillTriangle(q - look.distanceCount - look.count); }
+    else if (q < look.distanceCount + look.count + look.filledCount + look.skinShapes)
+    {
+        skinTriangle(q - look.distanceCount - look.count - look.filledCount);
+    }
+    else if (look.skinShapes > 0 && q < look.distanceCount + look.count + look.filledCount + look.skinShapes + look.count)
+    {
+        solidDisc(q - look.distanceCount - look.count - look.filledCount - look.skinShapes);
+    }
 }
 )";
 } // namespace

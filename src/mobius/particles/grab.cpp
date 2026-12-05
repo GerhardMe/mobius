@@ -28,7 +28,7 @@ ParticleWorld::Spring springFor(int particle, SpacePoint target, float mass)
 // taken now. The particles only read (as the world gives them: nothing
 // fetched).
 // ---------------------------------------------------------------------------
-void Grab::start(ParticleWorld &world, int particle, SpacePoint target, bool wholeBody)
+void Grab::start(ParticleWorld &world, int particle, SpacePoint target, bool wholeBody, const std::vector<int> &together)
 {
     release(world, false);
     const std::vector<ParticleWorld::Particle> &points = std::as_const(world).particles();
@@ -36,6 +36,10 @@ void Grab::start(ParticleWorld &world, int particle, SpacePoint target, bool who
         return;
     held = particle;
     body = points[particle].body;
+    bodies = together;
+    if (std::find(bodies.begin(), bodies.end(), body) == bodies.end())
+        bodies.push_back(body);
+    auto ours = [&](int b) { return std::find(bodies.begin(), bodies.end(), b) != bodies.end(); };
     whole = wholeBody;
     if (!whole)
     {
@@ -66,7 +70,7 @@ void Grab::start(ParticleWorld &world, int particle, SpacePoint target, bool who
     anchor = target;
     axis = {1.0f, 0.0f};
     for (size_t i = 0; i < points.size(); i++)
-        if (points[i].body == body && points[i].inverseMass > 0.0f)
+        if (ours(points[i].body) && points[i].inverseMass > 0.0f)
         {
             members.push_back(static_cast<int>(i));
             offsets.push_back(world.space.between(target, points[i].at));
@@ -164,7 +168,8 @@ void Grab::release(ParticleWorld &world, bool paused)
     for (int s : springs)
         world.removeSpring(s);
     if (paused || whole)
-        world.stopBody(body);
+        for (int b : bodies)
+            world.stopBody(b);
     forget();
 }
 
@@ -175,6 +180,7 @@ void Grab::forget()
     offsets.clear();
     fullForce.clear();
     held = body = -1;
+    bodies.clear();
     whole = false;
     pull = 1.0f;
 }
@@ -182,7 +188,7 @@ void Grab::forget()
 void Grab::stepAlone(ParticleWorld &world, float dt)
 {
     if (!springs.empty())
-        world.stepAlone(body, dt);
+        world.stepAlone(bodies, dt);
 }
 
 } // namespace mobius
