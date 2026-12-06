@@ -73,8 +73,10 @@ scene differs, the exit code is non-zero); then the change undone.
 - One step per session, exactly as written here. If the step turns out
   bigger than written, or needs a decision, stop and write what was
   found under the step.
-- Work on a branch `night/<step>` (e.g. `night/t1-compare`), commit there
-  and push the branch. Never commit to master; the user merges.
+- Work on `master`. Commit when the step's checks pass; a step's
+  commits are pushed only once they are checked. Work that does not pass
+  is kept on a branch `night/<step>-stopped`, never on `master`. Never
+  force-push or rewrite pushed history: git's history is the way back.
 - A change meant to keep behaviour must pass `tools/compare.sh` on the CPU
   and with `--gpu`, and `tools/web-check.sh` when WGSL changed. Never
   change a check, a scene or a threshold to make a step pass.
