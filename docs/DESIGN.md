@@ -1,109 +1,465 @@
 # Design
 
-How Mobius's engine works (pulled out of Saddle, `github.com/GerhardMe/saddle`, at 53afcb1; Saddle's map view, editor and program are not part of it), why it is built so, and what was learned building it (in Displaced, 2026-11-24 to 26; Displaced's `docs/CURVED_SPACE.md`, stage E, has the full history).
+How Mobius's engine works, why it is built so, and what was learned
+building it. It was pulled out of Saddle (`github.com/GerhardMe/saddle`, at
+53afcb1; Saddle's map view, editor and program are not part of it), which
+came out of the game Displaced (its `docs/CURVED_SPACE.md`, stage E, has
+the early history). What is still to be done is in `docs/PLAN.md`.
 
 ## The surface
 
-A surface is a triangle mesh (OBJ; `Surface::load`, scaled to level units). Each triangle has its own flat 2D **chart** (`Surface::charts`): x along its corner 0 to 1, y the outward normal crossed with x (counter-clockwise seen from outside). Across each side, a chart knows the **turn and shift** into its neighbour's chart (`turnCos`, `turnSin`, `shift`, `twin`), so the neighbour can be laid flat beside it. A point on the surface is a **SpacePoint** `{cell, p}`: a triangle and a point in its chart. geometry-central does the heavy geometry (loading, geodesic tracing `Surface::trace`/`walk`/`aim`, the log map in `fillRegion`).
+A surface is a triangle mesh (OBJ; `Surface::load`, scaled to level units).
 
-A **surface ray** (`surface/surface_ray.hpp`, `walkSurfaceRay`) runs straight across a triangle in its chart, leaves by the side it heads out through, and is turned and shifted into the next triangle's chart: it follows a geodesic. It stops where it has gone its length (ended short of the side: compared as `reach < leave`, not by summing distances, which rounding left a hair short and carried points across sides they never reached, units off), or at the open edge.
+- **Charts.** Each triangle has its own flat 2D chart (`Surface::charts`):
+  x along its corner 0 to 1, y the outward normal crossed with x
+  (counter-clockwise seen from outside). Across each side a chart knows the
+  turn and shift into its neighbour's (`turnCos`, `turnSin`, `shift`,
+  `twin`), so the neighbour can be laid flat beside it.
+- **A point** on the surface is a `SpacePoint` `{cell, p}`: a triangle and a
+  point in its chart.
+- **geometry-central** does the heavy geometry: loading, geodesic tracing
+  (`Surface::trace`, `walk`, `aim`), the log map in `fillRegion`.
+- **A surface ray** (`surface/surface_ray.hpp`, `walkSurfaceRay`) runs
+  straight across a triangle in its chart, leaves by the side it heads out
+  through, and is turned and shifted into the next chart: it follows a
+  geodesic. It stops where it has gone its length, or at the open edge.
+  "Gone its length" is tested as `reach < leave` within the triangle, not
+  by summing distances: summing left a hair short and carried points across
+  sides they never reached.
 
 ## Walls
 
-Walls are straight stretches **filed by the triangle they cross** (`SurfaceWalls`: ends as corner weights). A shape laid on a surface (Saddle's plan, step 2) has its sides walked as geodesics and cut into such pieces. The surface's **open edge** (a side with no neighbour) is a wall too: what reaches it bounces off.
+- Walls are straight stretches **filed by the triangle they cross**
+  (`SurfaceWalls`: ends as corner weights). A drawing laid on a surface has
+  its sides walked as geodesics and cut into such pieces.
+- The surface's **open edge** (a side with no neighbour) is a wall too:
+  what reaches it bounces off.
 
 ## The particle engine (`particles/`)
 
-`ParticleWorld`: particles (position as a SpacePoint, velocity in its own chart, inverse mass, radius, drag, body, collision category and mask) held by **constraints**, solved by **XPBD** (extended position-based dynamics):
+`ParticleWorld`: particles (position as a SpacePoint, velocity in its own
+chart, inverse mass, radius, drag, body, collision category and mask) held
+by constraints, solved by **XPBD** (extended position-based dynamics).
 
-- Each frame is cut into steps of at most 1/60 s, each into **32 substeps** (at 8 a "rigid" lattice thrown at a wall at 150 units/s stretched 18%; at 32, 0.1%). In each substep: springs pull, particles move by their velocity (a step along the surface, the velocity carried into the chart reached), every constraint is solved once, then contacts (walls, other particles) and bounces.
-- **Velocity is changed by each correction directly** (Δ/h added), not taken as a difference of positions: at 32 substeps a particle moves hundredths of a unit a substep, and positions hundreds of units out are good to ~1e-4 in floats, so the water's drag was lost in rounding.
-- **Constraints:** distance (two particles kept apart), angle (at particle j, the angle from i to k; **unwrapped**, followed through ±π, or a squashed shape turned inside out and stayed so; with XPBD damping and a limit), pin. Each has a compliance (0 rigid). Removable (slots reused).
-- **On a surface, compliance has a floor** (`SURFACE_DISTANCE_COMPLIANCE` 1e-6, `SURFACE_ANGLE_COMPLIANCE` 1e-4): where curvature leaves no shape that keeps all of a rigid body's constraints, rigid ones fought each other every substep and, as each correction also changes velocity, gained energy (a lattice pushed onto a hump at 27 units/s came away at 37). With the floor it loses speed as it should. The floor is the world's (`ParticleWorld::distanceFloor`, `angleFloor`, set before constraints are added; the constants by default): a surface that is flat throughout (a host's flat map made a mesh: Displaced's) takes 0, as the flat space, where the floor only made rigid things floppy (a creature's tentacles, 20× softer, wrapped a soft body and held on).
-- **Contacts:** particles of different bodies meet; of one body too unless a distance joins them (so a squashed soft shape cannot fold through itself) or the body is marked as not meeting itself. Categories and masks as Box2D's; `WALLS` in a mask meets the walls. Two bodies can be kept apart (`setApart`). The pairs that may touch are found once a step (`gatherNearby`) through a grid of cubes as wide as the farthest reach (each particle against the 27 cubes round it), in the order of a search of every pair, so the contacts are solved in the same order. A body may list **edges** (`addEdge`: two of its particles, a capsule of their radii between them; a shape's long side, plan step 10): a particle of another body against an edge is measured in the particle's chart (both ends by `between`: a straight segment there), pushed from the nearest point, the edge's share split between its ends by where along it the point falls (so the body turns); each edge meets the walls' corners near its ends, measured from that end (a pillar between its corners). An edge's candidates come from the same grid (the cubes round the segment, within an ellipse round its ends in 3D), after the particle pairs, and its contacts after theirs, so a world without edges steps as before. On a curved surface the segment depends on the chart it is drawn in: 30 units out across the hump's crest, `between` shifts by up to a unit as an end crosses a cell, well within the radii. The GPU has no edges yet (a world with them steps on the CPU).
-- **Springs:** a particle pulled to a moving point with a capped force, optionally pushing back on another particle (holding, grips).
-- **Grab** (`particles/grab.hpp`, Saddle's): a body held by a pointer, pulled to the point of the surface under it by springs scaled to the mass they pull (as a mass on a 3 Hz spring, damped to just not swing, at most 800 units/s²): by a grip (the particle grabbed and those within 6 units, the body's mass shared; let go it keeps its speed) or the whole body (each particle to its slot round the target, laid out as round the point first grabbed and carried along the target's path, so it does not turn; let go it stops). Each frame it eases its pull to what the grip's joins bear (a third less past 0.6 of the way to breaking, a tenth more under 0.3, starting at 5%): pulled at its cap from one particle, a strong lattice tore in half a second. Paused, the held body is stepped alone (`stepAlone`: the others held still, their masses taken for the step and their velocities put back), so it still meets the walls and the others. The point under a pointer is `Surface::pick` (a ray against every triangle).
-- **Islands:** the constraints fall into groups that share no particle (union-find, `findIslands`, redone when constraints come or go); with a thread pool set they are solved at once, each in its order, so the result is bit for bit the serial one.
+### The step
 
-The engine's data are held as the GPU will hold them (Saddle's plan, step 6): `Particle` and `Constraint` plain records of 4-byte numbers (asserted), and the surface, for the particles, one array of `MeshCell` (each triangle's chart, sides, neighbours and frame in one record), which `SurfaceParticleSpace` reads for every move and unfolding.
+- A frame is cut into steps of at most 1/60 s, each into **32 substeps**
+  (at 8, a rigid lattice thrown at a wall at 150 units/s stretched 18%; at
+  32, 0.1%). Each substep: springs pull, particles move by their velocity
+  (a step along the surface, the velocity carried into the chart reached),
+  every constraint is solved once, then contacts and bounces.
+- **Each correction changes the velocity directly** (Δ/h added), rather
+  than velocity being taken as a difference of positions: at 32 substeps a
+  particle moves hundredths of a unit a substep, and positions hundreds of
+  units out are good to ~1e-4 in floats, so drag was lost in rounding.
+- **Islands:** the constraints fall into groups that share no particle
+  (union-find, `findIslands`, redone when constraints come or go). With a
+  thread pool they are solved at once, each in its order, so the result is
+  bit for bit the serial one.
 
-`ParticleSpace` is what the engine asks of space: `move` (walk, carrying a vector), `between` (the way from a to b in a's chart; with the turn from a's chart into b's), `position` (3D, for finding pairs), `wallsNear`. `SurfaceParticleSpace` answers on a mesh:
+### Constraints
 
-- `move`: a move that ends in the triangle it starts in is an addition (nearly all are); else the surface walk.
-- `between`: one triangle, the difference; a neighbour, unfolded across the shared side (exact); farther, the 3D offset laid into a's plane at its chord's length (off by the curvature's square, nothing at a few units). The turn likewise (none, the side's, or from the two planes' axes).
-- `link` and `between` from a link: each join keeps how its other particles' charts lie in the one it measures from (`ChartLink`), worked out again only when one of them is in another triangle (about 0.35% of its measures); the same numbers as `between`'s search. A **long** join (past `longJoin`, three cells across: the shape bodies', plan 10b) keeps its link and **carries** it as its particles cross cells (`carryLink`): the side each end crossed, composed onto the link, is the same relation `move` carries a crossing vector by, so the measure does not jump where the search's shortest way would change (up to a unit at 30 across the crest, which pumped a shape's energy, 10b) — the way and the turn stay from the one unfolding throughout. A carried measure is checked against the searched way (its unfold kept between searches): one sitting over it past `KEPT_OVER` (a five-hundredth of the rest; the search's own answers differ by hairs between near-equal paths, well under it) is the path gone the long way round a cone point (the throat's making: composed links once fed a rigid lattice four times its energy there), and is searched afresh there and then — a jump of about the threshold, where the search's own shortest way jumps by units. One *under* the searched way is left: the straight line to the unfolded other end has cut short across the link's strip of triangles (at the hump's apex, whose chart gap is wide), which reads as the join at rest while the true way is longer, and the body rides the crossing out squashed by that much, smoothly, instead of jumping — re-searching there jolts worse than the baseline, the fold appearing at once, no threshold taming it. Left open: the kept link's strip folded short could be measured honestly without a jump by the shortest way *within the strip* (bending round the apex: the funnel over the strip's triangles, which the link would have to keep). On the GPU the carries and the check are in the joins' `links` (a branch in the measure's own arithmetic changes what the compiler makes of it, and the timelines of scenes with no long joins drift by a hair), behind `#ifdef JOINS` so the other programs compile as they did.
-- `wallsNear`: the triangles round p unfolded into its chart while their sides are within reach, their walls brought along, the open edge among their sides too.
+- Distance (two particles kept apart), angle (at particle j, the angle from
+  i to k), pin. Each has a compliance (0 rigid); they can be removed (slots
+  reused).
+- An angle is **unwrapped**, followed through ±π (or a squashed shape
+  turned inside out and stayed so); it has XPBD damping and a limit.
+- **On a surface, compliance has a floor** (`SURFACE_DISTANCE_COMPLIANCE`
+  1e-6, `SURFACE_ANGLE_COMPLIANCE` 1e-4). Where curvature leaves no shape
+  that keeps all of a rigid body's constraints, rigid ones fight each
+  substep and, as each correction also changes velocity, gain energy (a
+  lattice pushed onto a hump at 27 units/s came away at 37). The floor is
+  the world's (`ParticleWorld::distanceFloor`, `angleFloor`, set before
+  constraints are added): a surface flat throughout (a host's flat map made
+  a mesh) takes 0, where the floor only made rigid things floppy.
 
-Measured (Displaced, hump map, ~300 particles): the surface's geometry was over half the cost; the fast `move`, `between` with the turn, and islands on threads took the physics from 9.9 to 4.7 ms a frame (fog included there). A GPU solver was judged not worth it at these sizes (a hundred small dispatches a frame, and the sequential Gauss-Seidel solve would need colouring or Jacobi, changing results).
+### Contacts
 
-Contacts (a particle and a wall, two particles) move the particles apart without changing their speed (`place`); their speed is a pass of its own: two particles still closing have that speed taken off, shared by their masses (inelastic, momentum kept); a wall's bounce reflects `restitution` of the speed the particle came in with. Taken as speed (as the constraints' corrections are, XPBD's), a push out of an overlap came out as overlap / substep time (1/1,920 s), so two particles freed where they were squashed together, or one squeezed between a wall and a body (its push in taken as speed and bounced back each substep), flew off at thousands of units/s; resting contacts never showed it (their overlaps stay tiny), breaking did. The change moved the wormhole scene's shoved crate 0.4 units by 8 s; nothing that touches nothing changed.
+- Particles of different bodies meet; of one body too, unless a distance
+  joins them (so a squashed soft shape cannot fold through itself) or the
+  body is marked as not meeting itself. Categories and masks as Box2D's;
+  `WALLS` in a mask meets the walls. Two bodies can be kept apart
+  (`setApart`).
+- **Finding pairs:** once a step (`gatherNearby`), through a grid of cubes
+  as wide as the farthest reach, each particle against the 27 cubes round
+  it, in the order of a search of every pair, so contacts are solved in the
+  same order as that search would.
+- **Position and speed apart.** A contact moves the particles apart without
+  changing their speed (`place`); speed is a pass of its own: two particles
+  still closing have that speed taken off, shared by their masses
+  (inelastic, momentum kept); a wall's bounce reflects `restitution` of the
+  speed the particle came in with. Taken as speed (XPBD's way), a push out
+  of an overlap came out as overlap / substep time (1/1,920 s), and freed
+  particles flew off at thousands of units/s.
+- **Edges** (`addEdge`: a capsule of two particles' radii between them,
+  used by shape bodies). A particle of another body is measured against it
+  in the particle's chart (both ends by `between`), pushed from the nearest
+  point, the edge's share split between its ends by where the point falls
+  (so the body turns); each edge meets the walls' corners near its ends.
+  Candidates come from the same grid, after the particle pairs, so a world
+  without edges steps as before. CPU only: a world with edges steps on the
+  CPU. To be replaced by the shapes' pose (plan, 12).
 
-A body laid on itself (Displaced: a creature placed past the open edge, its 82 particles stopped there at one point) is the extreme of the same: every measure between two particles at one point was passed over (no way between them), so a stack in the open stayed one point for ever, and at the edge the edge's push laid it out in a line, its joins squashed and its angles turned over; corrected in a substep, taken as speed, that flung it at 10⁴ units/s, and the next substeps' errors grew from that to 1.6 million, the near-pairs grid's cubes grew with the fastest particle until every particle was a candidate against every other, and a step took minutes. Now: two particles at one point (a contact, a distance) are pushed apart along `apartWay` (their spots on a sunflower: a stack opens out round its point, the same every run; such a distance is not tested for breaking); a correction may make a particle at most `CORRECTION_SPEED` (500 units/s) fast, or keep it as fast as it was (it may always slow it: a cap on each correction's speed both ways kept the solver from taking back an overshoot, and speeds grew); the margin is at most `MARGIN_RADII` (16) of the widest radius; a contact in two cells whose 3D distance is already a twentieth past touching is not measured along the surface (not always longer: by up to 0.65% shorter where the unfolding's straight line leaves its triangles); `unfold` keeps its queue and marks per thread. The first three are in the GPU's shaders too. None of it touched a scene's timeline. A creature stacked at the hump's edge now steps in at most 67 ms (its worst speed ~800 units/s), one stacked in the open in 6. It no longer breaks there either: while a body opens out its joins read anything (squashed to nothing, stretched to several rests), which is not damage, so a body whose distances read far from their rests *on average* is not judged for breaking (`markStacked`, once a step: marked past a fifth, at ease under a tenth; a crack is local and leaves the mean at a few per cent, an unfolding is not). Its joins are still solved, which is what opens it; on the GPU (the Mark passes) a marked body's joins measured far are solved by their 3D offset rather than left. The mark only reads: on the GPU it measures through a join's own link or the 3D chord, never making links (that asks the search for unfoldings, and changed the steps after), and nothing it needs is fetched from the GPU.
+### Stacked particles
 
-Breaking (`ParticleWorld::setBreaking`, per body): the solver measures each constraint's error anyway; one past its body's limit (a distance's stretch as a share of its rest, or its squash past `COMPRESSION` (3) times that: brittle things bear more squashing; an angle's bend) is marked (by its island's thread alone; an atomic flag says some were) and after the substep every one marked is removed, a distance with the angles resting on it. Each break costs its body's fracture energy (Griffith's; `Breaking::energy`), taken from the kinetic energy of the particles it held relative to their mass-weighted mean velocity (each one's velocity turned into the first's chart; momentum kept: a crack is internal; stopped relative to each other if they have less). A body then falls into pieces by its distances (union-find); the largest keeps its id, the others take new ones, angles across pieces go. Nothing more: how far a body breaks, into chunks or grains, is its limit's doing. How near each join is to breaking (`forEachDistanceStrain`, `forEachAngleStrain`) colours the drawing: a join and a core from its body's colour to blood red in step with its share of the way past a tenth (`CALM`), a core by its angles. In the Structure look a particle is a dim halo at its true radius (what it collides at: two touch where their halos meet) with a small bright core (0.4 of it), its joins bright ribbons 0.22 of the radius wide: the structure reads at any zoom. Halos, joins and cores lie along the surface: a rim's corners and a join's middle walked out from the particle (`move`; on the GPU the physics' `go`), so over a fold they bend with it (flat in one triangle's plane, a disc went on straight and under the surface up close). A body is lifted half its radius towards the camera, its layers 0.15 of the radius apart (moved along the ray to the eye, so nothing moves on screen): over a fold a walked fan is a chord, up to a third of the radius under the surface.
+A body laid on itself (every particle at one point, as a creature placed
+past the open edge is) once blew up: no way between two particles at one
+point, the edge laying them in a line, corrections taken as speed flinging
+them at 10⁴ units/s, and the pair grid growing until every particle was a
+candidate against every other. Now:
 
-## The physics on the GPU (`gpu/`; Saddle's plan, step 6)
+- Two particles at one point (a contact, a distance) are pushed apart along
+  `apartWay` (their spots on a sunflower: a stack opens out round its
+  point, the same every run); such a distance is not tested for breaking.
+- A correction may make a particle at most `CORRECTION_SPEED` (500 units/s)
+  fast, or keep it as fast as it was; it may always slow it (a cap both
+  ways kept the solver from taking back an overshoot).
+- The pair margin is at most `MARGIN_RADII` (16) of the widest radius.
+- A contact in two cells whose 3D distance is already a twentieth past
+  touching is not measured along the surface.
+- A body opening out is not judged for breaking (`markStacked`, once a
+  step): one whose distances read far from their rests *on average* is
+  marked past a fifth, at ease under a tenth. A crack is local and leaves
+  the mean at a few per cent; an unfolding is not. Its joins are still
+  solved, which is what opens it.
 
-Compute shaders (OpenGL 4.3) on the arrays the CPU holds (`MeshCell`, `Particle`, `Constraint`, `SurfaceWalls::Wall`: 4-byte numbers, so a buffer is a copy and the shader reads the same offsets; GLSL's std430 lays scalars and their arrays 4 bytes apart). The check's `GpuContext` (`tools/`) makes a context without a window to see (SDL's offscreen driver, EGL; the NVIDIA eGPU where one is plugged in). `GpuPhysics` does a whole step there and keeps the data there: the world (`ParticleWorld::gpu`) fetches particles and constraints only when something reads or changes them, and reads a few bytes a frame (how many broke). The shaders follow the CPU's code line for line, but solve in another order: the joins by colour (greedy, no two of a colour sharing a particle) within a workgroup per batch of islands (held in shared memory; a body of more than 512 particles cut into pieces along a walk through its joins, a workgroup a piece, and the joins across the cuts solved in a second dispatch), the contacts all at once (each particle summing its neighbours' pushes), so the results are near the CPU's, not the same (`hump.json` equal to its printed decimal; energy through the throat within 0.1%). The unfoldings between particles are searched in a pass of their own and kept in a hash table on the GPU (the search's code in the joins' shader made it four times slower, run or not); a pair not kept yet is measured by its 3D offset that once. A break is done with on the GPU in its substep (marked, its resting angles with it, its cost taken from its particles); the world reads the frame's breaks a frame late and does the bookkeeping (bodies split) on its own copy of the topology, which the GPU never changes, given back as patches. In the window (`--gpu`), what only reads is served from a snapshot of the step before (`ParticleWorld::lateReads`), so nothing waits for the GPU; what changes the world fetches it first, but for velocities and masses, which are patched there (`setMotion`: a grab let go, `stepAlone`). In the browser (`waitForBreaks` off) a snapshot is read only when its mapping is back (two or three frames there), and the newest back is never written over: a step's snapshot waits for a free slot, so reads are a few frames old at worst. The grab's springs run there; obstacles and other springs make a step fall back to the CPU. The window draws before it steps, and with the GPU's physics draws the bodies there too (`BodyDrawer`: a compute pass writes their triangles into the buffer the view draws, laid out by layer, every halo, every join, every core, as the frame's triangles are drawn in order without writing depth), so the picture reads nothing back. A pair whose unfolding is asked for and not kept yet is measured by its 3D offset meanwhile; across a sharp fold that is up to 29% short, so such a measure never breaks a join, and one plainly wrong (a distance off its rest by over 5%, an angle turned over 0.1 rad in a substep) leaves the join alone that substep. Measuring is `--check … --gpu --profile`; see Saddle's plan (6d, 6f, 6g) for what each part costs and what was learned.
+The sunflower, the speed cap and the margin are in the GPU's shaders too;
+`unfold` keeps its queue and marks per thread. A creature stacked at the
+hump's edge now steps in at most 67 ms, one stacked in the open in 6. None of this changed a scene's timeline.
+
+### Breaking
+
+- Per body (`ParticleWorld::setBreaking`). The solver measures each
+  constraint's error anyway; one past its body's limit (a distance's
+  stretch as a share of its rest, or its squash past `COMPRESSION` (3)
+  times that; an angle's bend) is marked, and after the substep each one
+  marked is removed, a distance with the angles resting on it.
+- Each break costs its body's fracture energy (Griffith's;
+  `Breaking::energy`), taken from the kinetic energy of the particles it
+  held relative to their mass-weighted mean velocity (momentum kept: a
+  crack is internal).
+- A body then falls into pieces by its distances (union-find); the largest
+  keeps its id, the others take new ones, angles across pieces go. How far
+  a body breaks, into chunks or grains, is its limit's doing.
+
+### Springs and the grab
+
+- **Springs:** a particle pulled to a moving point with a capped force,
+  optionally pushing back on another particle (holding, grips).
+- **Grab** (`particles/grab.hpp`): a body held by a pointer, pulled to the
+  point of the surface under it (`Surface::pick`: a ray against every
+  triangle) by springs scaled to the mass they pull (a mass on a 3 Hz
+  spring, damped to just not swing, at most 800 units/s²).
+  - By a grip: the particle grabbed and those within 6 units, the body's
+    mass shared; let go, it keeps its speed.
+  - By the whole body: each particle to its slot round the target, laid
+    out as round the point first grabbed and carried along the target's
+    path, so it does not turn; let go, it stops.
+  - Each frame the pull eases to what the grip's joins bear (a third less
+    past 0.6 of the way to breaking, a tenth more under 0.3, starting at
+    5%): pulled at its cap from one particle, a strong lattice tore in half
+    a second.
+  - Paused, the held body is stepped alone (`stepAlone`: the others held
+    still for the step), so it still meets the walls and the others.
+
+### Space: `ParticleSpace`
+
+What the engine asks of space: `move` (walk, carrying a vector), `between`
+(the way from a to b in a's chart, with the turn from a's chart into b's),
+`position` (3D, for finding pairs), `wallsNear`. `SurfaceParticleSpace`
+answers on a mesh, from one array of `MeshCell` (each triangle's chart,
+sides, neighbours and frame in one record):
+
+- `move`: a move that ends in the triangle it starts in is an addition
+  (nearly all are); else the surface walk.
+- `between`: in one triangle, the difference; a neighbour, unfolded across
+  the shared side (exact); farther, the 3D offset laid into a's plane at
+  its chord's length (off by the curvature's square, nothing at a few
+  units). The turn likewise (none, the side's, or from the two planes'
+  axes).
+- `wallsNear`: the triangles round p unfolded into its chart while their
+  sides are within reach, their walls (and open edges) brought along.
+- **Links.** Each join keeps how its other particles' charts lie in the one
+  it measures from (`ChartLink`), worked out again only when one of them is
+  in another triangle (about 0.35% of its measures).
+- **Long joins** (past `longJoin`, three cells across) keep their link and
+  **carry** it as their particles cross cells (`carryLink`: the side each
+  end crossed composed onto the link, as `move` carries a crossing vector),
+  so the measure does not jump where the shortest way would change.
+  - A carried measure is checked against the searched way: one over it past
+    `KEPT_OVER` (a five-hundredth of the rest) has gone the long way round
+    a cone point, and is searched afresh.
+  - One *under* the searched way (the straight line cutting short across
+    the link's strip, at the hump's apex) is left: the body rides the
+    crossing out squashed, smoothly; re-searching there jolts worse. Open:
+    measuring the shortest way *within* the strip would fix it without a
+    jump.
+
+The engine's data are held as the GPU holds them: `Particle` and
+`Constraint` plain records of 4-byte numbers (asserted), and `MeshCell`.
+
+Measured on the CPU (Displaced, hump map, ~300 particles): the surface's
+geometry was over half the cost; the fast `move`, `between` with the turn,
+and islands on threads took the physics from 9.9 to 4.7 ms a frame.
+
+## The physics on the GPU (`gpu/`)
+
+- **One `GpuPhysics`, two devices.** What it asks of the GPU goes through
+  `GpuDevice` (buffers by binding, runs of dispatches, readback slots):
+  `GlDevice` (OpenGL 4.3, GLSL, a memory barrier between dispatches,
+  fences) or `WebGpuDevice` (WGSL, one compute pass a run; uniforms a
+  256-byte slot each, bound at an offset; readbacks mapped). The WGSL is
+  the GLSL line for line, so both give the same timelines; where WGSL
+  differs (typed atomics, a weak compare-and-swap, pointers for out
+  parameters) is listed in `webgpu_shaders.cpp`.
+- **The data stay on the GPU.** The buffers are copies of the CPU's arrays
+  (4-byte numbers; std430 lays them out the same). The world
+  (`ParticleWorld::gpu`) fetches particles and constraints only when
+  something reads or changes them, and reads a few bytes a frame (how many
+  broke).
+- **The solve order differs from the CPU's,** so results are near, not
+  equal (`hump.json` equal to its printed decimal; energy through the
+  throat within 0.1%):
+  - joins by colour (greedy, no two of a colour sharing a particle) within
+    a workgroup per batch of islands, held in shared memory; a body of more
+    than 512 particles is cut into pieces along a walk through its joins, a
+    workgroup a piece, the joins across the cuts in a second dispatch
+    (`JOINS_BIG`);
+  - contacts all at once, each particle summing its neighbours' pushes.
+- **Unfoldings** between particles are searched in a pass of their own and
+  kept in a hash table on the GPU (the search inside the joins' shader made
+  it four times slower, run or not). A pair not kept yet is measured by its
+  3D offset that once; across a sharp fold that is up to 29% short, so such
+  a measure never breaks a join, and one plainly wrong (a distance off its
+  rest by over 5%, an angle turned over 0.1 rad in a substep) leaves the
+  join alone that substep.
+- **Long joins' links** carry and check on the GPU in the joins' `links`,
+  behind `#ifdef JOINS` so the other programs compile as they did.
+- **Stacked bodies:** the marks are the Mark passes; a marked body's joins
+  measured far are solved by their 3D offset. The mark only reads (through
+  a join's own link or the 3D chord).
+- **Breaks** are done on the GPU in their substep (marked, their resting
+  angles with them, their cost taken from their particles). The world reads
+  a frame's breaks a frame late and does the bookkeeping (bodies split) on
+  its own copy of the topology, given back as patches.
+- **No frame waits.** What only reads is served from a snapshot of the
+  step before (`ParticleWorld::lateReads`). What changes the world fetches
+  it first, but for velocities and masses, which are patched in place
+  (`setMotion`: a grab let go, `stepAlone`). With `waitForBreaks` off (the
+  browser) a snapshot is read only when its mapping is back (two or three
+  frames there), and the newest back is never written over.
+- **What falls back to the CPU:** obstacles, springs other than the grab's,
+  edges.
+- **WebGPU's buffer limit** (8 storage buffers promised, 10 to 16 given):
+  each program is its library cut down to what its entry point reaches,
+  its layout read from what is left (the joins use 9). In the browser,
+  waiting suspends through JSPI.
+- Measuring: `mobius-check scene.json out.png --gpu --profile`.
 
 ### Drawing the bodies, and switching
 
-The bodies are drawn where the physics is: on the GPU a compute pass writes their triangles into a vertex buffer (OpenGL's and WebGPU's programs alike), on the CPU `meshBodies` makes the same ones (halos, joins, cores; the same layers in the same order), so a host draws one vertex buffer either way. `setGpu` moves a running world between the two: the GPU's copy fetched first (it is newer), given to the new one at its first step.
+- The bodies are drawn where the physics is: on the GPU a compute pass
+  (`BodyDrawer`) writes their triangles into the vertex buffer the host
+  draws, laid out by layer; on the CPU `meshBodies` makes the same ones in
+  the same order. A host draws one vertex buffer either way, and nothing is
+  read back.
+- **The Structure look:** a particle is a dim halo at its true radius
+  (where it collides) with a bright core (0.4 of it), its joins ribbons
+  0.22 of the radius wide, coloured from the body's colour to blood red by
+  their share of the way past a tenth to breaking (`CALM`;
+  `forEachDistanceStrain`, `forEachAngleStrain`).
+- Halos, joins and cores lie along the surface: a rim's corners and a
+  join's middle are walked out from the particle (`move`; on the GPU the
+  physics' `go`), so over a fold they bend with it. A body is lifted half
+  its radius towards the camera, its layers 0.15 of the radius apart,
+  moved along the ray to the eye (so nothing moves on screen): a walked
+  fan is a chord, up to a third of the radius under the surface.
+- `setGpu` moves a running world between the two: the GPU's copy fetched
+  first (it is newer), given to the new one at its first step.
 
-### On OpenGL and WebGPU (Mobius's plan, step 3)
+## Bodies from drawings (`particles/particle_shapes`)
 
-`GpuPhysics` is the same for both; what it asks of the GPU goes through `GpuDevice` (buffers by binding, runs of dispatches, readback slots), done by `GlDevice` (GLSL, `glDispatchCompute`, a memory barrier between dispatches, fences) or `WebGpuDevice` (WGSL, one compute pass a run: WebGPU makes each dispatch see the one before; the uniforms a 256-byte slot each, bound at an offset; readbacks mapped). The WGSL is the GLSL line for line, so the two give the same timelines; where WGSL differs (atomics typed, its compare-and-swap weak, pointers for out parameters) is listed in `webgpu_shaders.cpp`. WebGPU limits the storage buffers a shader may declare (8 promised; 10 to 16 given), so each program is its library cut down to what its entry point reaches, and its layout read from what is left: no program declares more than it uses (the joins, 9). On the desktop a readback waits for its own submission only, as OpenGL for its fence; in the browser waiting suspends through JSPI. `waitForBreaks` off, the breaks are read only when back, so a frame never waits for the GPU.
+Every body is particles and joins (distances, and angles round each
+particle), laid out from a point by steps along the surface, so on a
+curved surface it lies on it and keeps its shape locally. A filled body
+keeps its triangles (to outline it when selected, to freeze it).
 
-## Shapes (`particle_shapes`)
+- **Structures** (`Structure`):
+  - triangular lattice, spacing apart;
+  - square with both diagonals;
+  - irregular: Poisson-disc points (Bridson's, started from the lattice's
+    so every part is filled) joined by their Delaunay triangulation, so
+    cracks do not run along rows;
+  - **fitted**, the default: points along the outline a spacing apart at
+    least, each stretch between sharp corners (over 30°) cut into even
+    steps (corners exact, a circle's points even), the lattice inside at
+    least a spacing from the outline, joined by Delaunay up to 2.5
+    spacings, a triangle kept only if its middle and its sides' middles
+    are inside (so none bridges a gap);
+  - chains, balls (a centre and a ring).
+- The Delaunay triangulation (Bowyer–Watson) nudges its points by a
+  ten-thousandth of their spread first: four points on one circle made its
+  circle test a coin toss (a 51-point circle came out as 5,326 triangles).
+- **A drawing as a body:** its closed outlines filled in the body's
+  structure in the drawing's own terms (its turn included), each point
+  turned into the chart there through the surface's frame, so the lattice
+  lies along the body, not along the triangle it starts in.
+- **Frozen** (`"frozen": 1`): walls in its shape, never a body
+  (`Scene::freeze`: the outline's edges walked along the surface from
+  particle to particle; instant, no geodesic laying).
+- **Shape bodies** (`addParticleShape`, `"structure": "shape"`; to be
+  replaced by a pose, plan 12): not filled; the outline's corners
+  (simplified) are its particles, set in by their radius, its sides edges;
+  it never breaks. Its mass sits at the corners as far as they can carry
+  the drawing's turning inertia, the rest at a middle particle that meets
+  nothing, so mass, middle and inertia are the drawing's. Joined just
+  rigid (a 2-tree: 2n − 3 distances, no angles): more joins than that have
+  no shape that keeps them all on a curve, and fight. A circle is one
+  particle as large as it.
 
-Every body is particles and joins (distances, and angles round each particle), and is drawn as that. Lattices (triangular, spacing apart), outlines filled in a structure (`Structure`: triangular; square with both diagonals; irregular: points at random no nearer each other than a spacing (Poisson-disc, Bridson's, started from the lattice's points so every part is filled; the jittered lattice it was put neighbours at 0.54 of touching) joined by their Delaunay triangulation, so cracks do not run along rows; fitted, the shapes' default: points along the outline a spacing apart at least, each stretch between its sharp corners (over 30°) cut into even steps, so corners are exact and a circle's points even round it, and the lattice inside at least a spacing from the outline, joined by Delaunay up to 2.5 spacings (a triangle kept only if its middle and its sides' middles are inside, so none bridges a gap); it was each side its own rounded number of steps and the inside 0.6 spacings off, its discs 0.62–0.94 of touching, a small circle's 0.29), chains, balls (a centre and a ring). Laid out from a point by steps along the surface, so on a curved surface they lie on it and keep their shape locally. A filled body keeps its triangles (to outline it when selected, to freeze it). The Delaunay triangulation (Bowyer–Watson) nudges its points by a ten-thousandth of their spread first: four on one circle (a circle's outline) made its circle test a coin toss (a 51-point circle came out as 5,326 triangles).
+## Laying drawings as walls (`shapes/`)
 
-**Shape bodies** (`addParticleShape`, plan step 10; a scene's `"structure": "shape"`): large simple bodies, cheaply. Not filled: the outer outline's corners (simplified to within a tolerance) are its particles, set in by their radius so the rounded sides lie on the drawing's; its sides are edges (`addEdge`: solid along their length); it never breaks (an atom). Its mass sits at the corners as far as they can carry the drawing's turning inertia (corners lie at the outside: a triangle's carry a quarter, a square's a third), the rest at a middle particle that meets nothing, so the body has the drawing's mass, middle and inertia exactly. Joined **just rigid** (a 2-tree: 2n − 3 distances, each particle to both ends of a join already made, no angles): on a curved surface a body with more joins than that has no shape that keeps them all, and its rigid joins fight and gain energy (a triangle of side 60 with its middle joined to every corner came over the hump with 65–78% more energy); just rigid, it always has one. The corners' own Delaunay triangles are taken first, so they cover a convex outline for the skin (Skin as for any body). A circle is one particle as large as it. Frozen, a shape is walls laid from its drawing as a scene's objects are. What is left: a shape's joins are as long as the shape, and `between` that far jumps by up to a unit when a corner crosses a cell (its unfolding takes another path), which shakes a rigid shape over the hump (plan 10b).
-
-## Shapes (`shapes/`)
-
-A drawing is laid on a surface at a place as Displaced lays a map's objects: its corners walked from the anchor along their offsets turned into the anchor's frame (so each lies at its true distance along the surface; measured 0.01 off at worst), each side the geodesic between corners (`aim`), each closed loop filled (`fillRegion`, measured against its drawn area: within 5% on the hump's slopes), a hollow loop not filled. The sides become walls by triangle (the particles' `SurfaceWalls`), the fills pieces by triangle (painted by the view). Laying is slow (geometry-central's log map: ~23 s for the wormhole scene's nine objects), so it is cached on disk by a hash of all its inputs; raise `LAYING_VERSION` in `laid_cache.cpp` whenever laying changes what it makes.
-
-A drawing as a body: its closed outlines filled in the body's structure at its place, in the drawing's own terms (its turn included), each point then turned into the chart there through the surface's frame, so the lattice lies along the body, not along the triangle it starts in (it lay along that triangle's first side: the same body struck a wall differently by where it stood); a lattice's columns counted, and a point on the outline kept, with a thousandth of a step's slack against rounding. Drawn as any body. (It was a hidden lattice under the drawn outline, tied to it; pulled or broken, the outline hid what the body did, so it went.) A shape is dynamic, a body of the material chosen, or static: walls in its shape, put straight on the map (`"frozen": 1`), never a body; frozen from its fill made rigid, unbreakable and fitted in a world of its own (`Scene::freeze`: the edges only one of the body's triangles has, chained into its outline, each walked along the surface from particle to particle, a wall a triangle it crosses; filed with the loaded walls; no geodesic laying, so it is instant).
+- A drawing is laid at a place: its corners walked from the anchor along
+  their offsets turned into the anchor's frame (each at its true distance
+  along the surface; 0.01 off at worst), each side the geodesic between
+  corners (`aim`), each closed loop filled (`fillRegion`).
+- The sides become walls by triangle (`SurfaceWalls`), the fills pieces by
+  triangle (painted by the host).
+- A hollow loop (its solid outside it) is not filled: round a wormhole's
+  throat a loop encloses no one side.
+- Laying is slow (the log map: ~23 s for the wormhole scene's nine
+  objects), so it is cached on disk by a hash of all its inputs; raise
+  `LAYING_VERSION` in `laid_cache.cpp` whenever laying changes what it
+  makes.
+- **`fillRegion`** fills with the log map, measures the fill on the surface
+  against the loop's drawn area, and where it is off by more than a tenth,
+  or the loop crosses itself in the chart, fills again by unfolding the
+  triangles and keeps the one whose loop does not cross itself, else the
+  nearer. Why both:
+  - the log map folds loops on meshes of long thin triangles (the hump's
+    rings: a wall of area 314 laid out as 3.8), and is approximate on a
+    coarse mesh even on flat ground (a thin wall folded over, its area
+    right, so the area alone missed it);
+  - unfolding is exact there but underfills on strongly curved meshes (the
+    cow).
+- Triangles a quarter or four times their size in the chart (against the
+  centre's) are not filled: the log map squashes far ones to slivers.
+- Before ear clipping, a loop's points on straight runs and doubled points
+  are dropped (they made corners of no area, and clipping found no ear).
 
 ## Jointed bodies: what is numbered (`shapes/svg_shape`, `particles/skin`, `particles/jointed_body`)
 
-A game binds its own things to a jointed body (Displaced its edges, eyes and limbs by name), so how its parts are numbered is promised, and depends only on the SVG file: not on the world, the spacing, the placing or a mirrored frame (load's rotation and scale move the points, not the numbers). One exception, the spacing: rigid parts too small to fill a lattice at that spacing leave the body empty (below).
+A game binds its own things to a jointed body (its edges, eyes and limbs by
+name), so how its parts are numbered is promised, and depends only on the
+SVG file: not on the world, the spacing, the placing or a mirrored frame
+(load's rotation and scale move the points, not the numbers). One
+exception, the spacing: rigid parts too small to fill a lattice at that
+spacing leave the body empty (below).
 
-- Parts: `SvgShape::parts[0]` is "no part", then the `data-part` groups from 1, in document order, depth first; an outline is its nearest enclosing group's (`Outline::part`). Displaced's `player.svg`: 1 left-tentacle, 2 right-tentacle, 3 left-arm, 4 right-arm, 5 head.
-- Outlines: in document order, an element's subpaths in path order; `Outline::element` counts the shape elements (path, rect, circle, ellipse, polygon, polyline, line; not anchors) in document order, one giving no outline counted too (a title, style or text an editor adds counts nothing). Points as written (turned and scaled), never resampled: a point within 1e-4 of the one before dropped, a closed outline's last dropped where it lies on its first; so outline point k is the file's point k.
-- Limbs: `JointedBody::limbs[i]` the i-th part with a spine of at least two points, in part order; `Skin::chains[i]` its chain; particle k spine point k (root first), segment k from k to k + 1, angle k the joint at particle k (0 the root's). Where the rigid parts fill no lattice (none, or too small for the spacing) the body is empty: no limbs, an empty skin, no anchors.
-- Anchors: in document order; `SvgShape::anchor(name)` finds the first of a name (names are not checked unique); `JointedBody::anchors[i]` is `SvgShape::anchors[i]`.
-- Outlines in the skin: `Skin::outlinePoint[o][k]`, the point of the skin (`drawing.points`, `binds`) that outline o's point k became; -1 for an open outline, one triangulate leaves out, or a part with nothing to bind to. The points added splitting sides come after their part's and piece's and have no entry; the indices themselves change with the spacing, so a game reads the map, never keeps an index from another build.
-- A game's own points bind as the skin's do: `bindToChain(c, p)` for a limb's (chain c is limb c), `bindPoint(p)` for the rest (exactly the skin's binding: on a side or corner several triangles share, both take the first in the body's order).
-- Particle indices are the world's; only their order within a limb is promised. The rigid lattice's particles and triangles (and the skin's points over it) may change with the engine (10e); the parts, limbs, chains, anchors, outline points and the outline-to-skin map will not.
+- **Parts:** `SvgShape::parts[0]` is "no part", then the `data-part` groups
+  from 1, in document order, depth first; an outline is its nearest
+  enclosing group's (`Outline::part`). (Displaced's `player.svg`: 1
+  left-tentacle, 2 right-tentacle, 3 left-arm, 4 right-arm, 5 head.)
+- **Outlines:** in document order, an element's subpaths in path order;
+  `Outline::element` counts the shape elements (path, rect, circle,
+  ellipse, polygon, polyline, line; not anchors) in document order, one
+  giving no outline counted too (a title, style or text counts nothing).
+  Points as written (turned and scaled), never resampled: a point within
+  1e-4 of the one before dropped, a closed outline's last dropped where it
+  lies on its first; so outline point k is the file's point k.
+- **Limbs:** `JointedBody::limbs[i]` is the i-th part with a spine of at
+  least two points, in part order; `Skin::chains[i]` its chain; particle k
+  spine point k (root first), segment k from k to k + 1, angle k the joint
+  at particle k (0 the root's). Where the rigid parts fill no lattice the
+  body is empty: no limbs, an empty skin, no anchors.
+- **Anchors:** in document order; `SvgShape::anchor(name)` finds the first
+  of a name (names are not checked unique); `JointedBody::anchors[i]` is
+  `SvgShape::anchors[i]`.
+- **Outlines in the skin:** `Skin::outlinePoint[o][k]` is the point of the
+  skin (`drawing.points`, `binds`) that outline o's point k became; -1 for
+  an open outline, one triangulate leaves out, or a part with nothing to
+  bind to. Points added splitting sides come after their part's and have
+  no entry; the indices change with the spacing, so a game reads the map,
+  never keeps an index from another build.
+- **A game's own points** bind as the skin's do: `bindToChain(c, p)` for a
+  limb's (chain c is limb c), `bindPoint(p)` for the rest (on a side or
+  corner several triangles share, both take the first in the body's
+  order).
+- Particle indices are the world's; only their order within a limb is
+  promised. The rigid lattice's particles and triangles (and the skin's
+  points over it) may change with the engine; the parts, limbs, chains,
+  anchors, outline points and the outline-to-skin map will not.
+- **Posed,** a point also gives the skin's turn there (`posePoint` with a
+  `SkinTurn`: the drawing's x axis in the posed point's chart, and its
+  hand), so a game can turn an edge's normals and texture frame with the
+  skin: on a chain the curve's tangent against its rest tangent at the
+  same place (the fold guard moves points, it does not turn them), in a
+  triangle that triangle's rotation from rest (its stretch left out),
+  carried along the walk into the posed point's chart.
 
-Posed, a point also gives the skin's turn there (`posePoint` with a `SkinTurn`: the drawing's x axis in the posed point's chart, and its hand), so a game turns an edge's normals and texture frame with the skin as Displaced's `computeGeometry` does: on a chain the curve's tangent against its rest tangent at the same place (the fold guard moves points, it does not turn them), in a triangle that triangle's rotation from rest (its stretch left out), carried along the walk into the posed point's chart.
+## Lessons of the surface and the physics
 
-## What bent space does to bodies (from the hump scenes)
-
-- A body pushed over a gentle hump goes over it, bent aside (some 30–50 units over 300) as geodesics are; its strain stays under 1%.
-- A nearly rigid lattice pushed into a wormhole's throat (strong negative curvature) is turned back at the rim: it cannot take the curve. A softer one (2e-4 / 2e-2) bends and goes through.
-
-## Lessons kept in the code
-
-- Two particles' way and the turn between their charts must agree (both from the same unfolding), or a join's corrections do work of their own: through the throat an 18% gain of energy came from a 3D-offset way and a projected-axes turn.
-
-- Mesh quality matters to the heat method: long blunt triangles (over 120°) made its log map, and so a laid fill, warp (`hump.obj` along its corners' spokes until its cells were split along their shorter diagonals; `tools/gen_surfaces.py`).
-
-- The log map (`fillRegion`'s chart) folds loops up on meshes of long thin triangles (the hump's rings: a wall of area 314 laid out as 3.8); unfolding the triangles is exact there but underfills on strongly curved meshes (the cow). `fillRegion` fills with the log map, measures the fill on the surface against the loop's drawn area, and where it is off by more than a tenth, or the loop crosses itself in the chart, fills again by unfolding and keeps the one whose loop does not cross itself, else the nearer. The log map is approximate on a coarse mesh even on flat ground: a ruin's thin wall (21 × 2.8 on cells ~7 across) folded over in it, its fill a spike, its area right (so the area alone missed it); and it lays far triangles squashed to slivers over the region, so triangles a quarter or four times their size in the chart (against the centre's) are not filled. Before ear clipping, a loop's points on straight runs and doubled points are dropped (in floats they made corners of no area either way round, and clipping found no ear in a simple wall). Checked on the demo's ruins and wormhole scenes: every fill on flat ground within its outline (each fill corner against the drawn outline); the walls, and so the timelines, unchanged.
-- A hollow shape (its solid outside it) is not filled on a surface: round a wormhole's throat a loop encloses no one side.
-- Rays far out on a curved surface (a cow's legs, horns) spiral and sparkle: true to the surface, not a mesh-resolution problem (coarse and fine meshes alike).
-- Laying a flat drawing is exact on flat ground (under 0.05%) and 1–3% off over the hump and round the throat (its corners are walked out from an anchor, so it grows with the distance from it); one running off an open edge is cut there.
-- `between` far across a curve jumps as an end crosses a cell (its unfolding takes another path through the triangles between): up to 1.2 units at 30 across the hump's crest. Long joins and long edges measured by it jolt; the kept links (`longJoin`) carry the measure instead, and shapes are to be walked from a pose (the plan, 12) rather than joined.
+- **Way and turn from one unfolding.** Two particles' way and the turn
+  between their charts must agree, or a join's corrections do work of
+  their own: through the throat an 18% gain of energy came from a 3D-offset
+  way and a projected-axes turn.
+- **Curvature fights rigidity.** A flat shape cannot lie on a dome
+  unstretched; rigid constraints that cannot all be kept gain energy (hence
+  the compliance floor, just-rigid shape bodies, and the pose of plan 12).
+- **`between` far across a curve jumps** as an end crosses a cell (its
+  unfolding takes another path): up to 1.2 units at 30 across the hump's
+  crest. Long joins and edges measured by it jolt; kept links carry the
+  measure instead.
+- **What bent space does:** a body pushed over a gentle hump goes over it,
+  bent aside (30–50 units over 300) as geodesics are, its strain under 1%.
+  A nearly rigid lattice pushed into a wormhole's throat is turned back at
+  the rim; a softer one (2e-4 / 2e-2) bends and goes through.
+- **Mesh quality matters to the heat method:** long blunt triangles (over
+  120°) warp its log map, and so a laid fill (`hump.obj` until its cells
+  were split along their shorter diagonals; `tools/gen_surfaces.py`).
+- **Laying a flat drawing** is exact on flat ground (under 0.05%) and 1–3%
+  off over the hump and round the throat (it grows with the distance from
+  the anchor); one running off an open edge is cut there.
+- **Rays far out on a curved surface** (a cow's legs, horns) spiral and
+  sparkle: true to the surface, not the mesh's resolution.
 
 ## Lessons of the GPU and the web
 
-- Nothing in a frame may fetch the GPU's world: `particles()` and `constraintList()` do (they wait for it and hand everything back), so bookkeeping after a break reads `particlesKept()` and the lists it is given. One such fetch in `giveBodies` both waited and changed the steps after.
-- A shader pass must not touch what the solver uses. Making a link looks the pair up in the search's kept unfolds and asks for it if missing: a pass that only meant to measure changed the search's queue, and the steps after, by a hair. Measure through a join's own link, or the 3D chord.
-- A branch inside the measure's arithmetic changes what the shader compiler makes of the code around it: scenes that never take the branch drifted by a hair on the GPU. Keep decisions out of the arithmetic (in the links, or as a word read beside it).
-- Limits met: a shader may have 16 storage buffers on NVIDIA's (WebGPU promises 8; the joins use 9); WebGPU's uniform slot (`WebGpuDevice::Slot`, 256 bytes) is full; the physics' bindings run to 21 (21: the bodies' mark scratch), the draw's from 22. A new number for a pass goes into a buffer or a constant. WGSL reserves more words than GLSL (`ref`).
-- The order of atomic operations decides which joins break first, so a big crash (`bench/big.json`) differs from itself run to run on OpenGL; the scenes do not. Chaotic scenes (drift's crush) magnify any hair into different break counts: compare a change's timelines line for line against the build before it, never against a memory of them.
-- The wasm build repeats itself exactly but its maths library (Emscripten's musl: `sin`, `cos`, `atan2`, `acos`) rounds some results otherwise than glibc, so its timelines are the native ones until something breaks, then near. The engine's own trigonometry (`core/fast_math.hpp`) everywhere would make them the same, changing the native timelines once.
-- The browser's WebGPU (Dawn) is stricter than wgpu-native (a mapped range asked for twice). emdawnwebgpu forgets a mapping unmapped while pending and mapped again before its rejection returns (the buffer then never unmaps): `WebGpuDevice` retires such a buffer and gives the slot a new one.
-- Mesa's Intel driver counts no compute work in a time-elapsed query and writes its timestamps before the work: GPU times there come from WebGPU's timestamp queries only.
+- **Nothing in a frame may fetch the GPU's world:** `particles()` and
+  `constraintList()` do (they wait and hand everything back), so
+  bookkeeping after a break reads `particlesKept()` and the lists it is
+  given. One such fetch in `giveBodies` both waited and changed the steps
+  after.
+- **A shader pass must not touch what the solver uses.** Making a link
+  looks the pair up in the search's kept unfolds and asks for it if
+  missing: a pass that only meant to measure changed the search's queue,
+  and the steps after, by a hair. Measure through a join's own link, or the
+  3D chord.
+- **A branch inside the measure's arithmetic** changes what the shader
+  compiler makes of the code around it: scenes that never take the branch
+  drifted by a hair. Keep decisions out of the arithmetic (in the links, or
+  as a word read beside it).
+- **Limits met:** 16 storage buffers a shader on NVIDIA's (WebGPU promises
+  8; the joins use 9); WebGPU's uniform slot (`WebGpuDevice::Slot`, 256
+  bytes) is full; the physics' bindings run to 21 (21: the bodies' mark
+  scratch), the draw's from 22. A new number for a pass goes into a buffer
+  or a constant. WGSL reserves more words than GLSL (`ref`).
+- **Atomics decide which joins break first,** so a big crash
+  (`bench/big.json`) differs from itself run to run on OpenGL; the scenes
+  do not. Chaotic scenes (drift's crush) magnify any hair into different
+  break counts: compare a change's timelines line for line against the
+  build before it, never against a memory of them.
+- **The wasm build** repeats itself exactly but its maths library
+  (Emscripten's musl: `sin`, `cos`, `atan2`, `acos`) rounds some results
+  otherwise than glibc, so its timelines are the native ones until
+  something breaks, then near. The engine's own trigonometry
+  (`core/fast_math.hpp`) everywhere would make them the same, changing the
+  native timelines once.
+- **The browser's WebGPU (Dawn) is stricter** than wgpu-native (a mapped
+  range asked for twice). emdawnwebgpu forgets a mapping unmapped while
+  pending and mapped again before its rejection returns (the buffer then
+  never unmaps): `WebGpuDevice` retires such a buffer and gives the slot a
+  new one.
+- **Mesa's Intel driver** counts no compute work in a time-elapsed query
+  and writes its timestamps before the work: GPU times there come from
+  WebGPU's timestamp queries only.
