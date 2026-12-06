@@ -31,6 +31,57 @@ and JSPI exports may); headless only.
   Scratch programs linked against libmobius.a are kept out of the repo.
 - Test data: tools/data (Mobius's checks only).
 
+## Who does what, and in which order
+
+Every open step is listed here. "Simple" means a smaller model (Sonnet)
+can do it unattended, for example overnight. "Opus" means it needs
+judgement: an investigation, or physics that may turn out wrong. "Ask
+first" means the user approves the approach before any code is written:
+the agent writes its plan here, then stops.
+
+| Step | Who | Ask first | Needs first |
+| --- | --- | --- | --- |
+| T1. `tools/compare.sh` | Simple | no | — |
+| T2. Numbers that pass or fail 12 | Opus | yes: the user approves the numbers | T1 |
+| G1. The `JOINS_BIG` scene | Simple | no | T1 |
+| G2. The stacked creature on the GPU | Opus | yes, before changing the solver | T1 |
+| S1. Skins on the GPU, sent once | Simple | no | T1 |
+| S2. Reads on WebGPU lag | Opus | yes, before changing the device | — |
+| 12a. The pose on the CPU | Opus | yes | T2 |
+| 12c. Contacts with particles and walls | Opus | yes | 12a |
+| 12d. Shapes meeting shapes | Opus | yes | 12c |
+| 12b. Drawn on the surface | Simple, Opus reviews | no | 12a (by order, after 12d) |
+| 12f. On the GPU | Simple, Opus reviews | yes (large) | 12b, 12d, G2 |
+
+Tonight's queue for simple agents: T1, then G1 and S1 (either order).
+
+**T1. `tools/compare.sh`.** Checks that a change keeps behaviour, without
+the hand steps under "Checks" above. `tools/compare.sh [base] [flags]`:
+builds the commit `base` (default `HEAD`) in `.cache/base-<sha>/` (by
+`git archive`, then `git init` and `git add -A` there so Nix sees it, then
+make; kept, so a second run is quick), builds the working tree, runs both
+`mobius-check` on every scene in `tools/data/scenes/*.json` with `flags`
+(e.g. `--gpu`), and diffs each pair of timelines. It prints one line per
+scene (same / differs / failed) and exits non-zero if any differ or
+failed. A run with fewer than 10 timeline lines counts as failed, so two
+crashed runs never compare equal. Checked: run on a clean tree (all the
+same); with a one-character change to a constant in the solver (that
+scene differs, the exit code is non-zero); then the change undone.
+
+**Rules for a simple agent working unattended:**
+
+- One step per session, exactly as written here. If the step turns out
+  bigger than written, or needs a decision, stop and write what was
+  found under the step.
+- Work on a branch `night/<step>` (e.g. `night/t1-compare`), commit there
+  and push the branch. Never commit to master; the user merges.
+- A change meant to keep behaviour must pass `tools/compare.sh` on the CPU
+  and with `--gpu`, and `tools/web-check.sh` when WGSL changed. Never
+  change a check, a scene or a threshold to make a step pass.
+- A shader change is made in the CPU code, GLSL and WGSL alike.
+- At the end, under the step here: what was done, the check's output, and
+  anything left open.
+
 ## Shapes: decided (2026-12-05, with the user)
 
 Large, simple bodies that move cheaply: a triangle, a square, a polygon
@@ -52,16 +103,25 @@ from a drawing, a circle; and jointed bodies made of them.
 
 12f leans on the GPU's solver doing what the CPU's does, so this first:
 
-- **A soft creature stacked on the GPU** (creature.json's, every particle
+- **G2. A soft creature stacked on the GPU** (creature.json's, every particle
   at its middle) opens out to a spread of 693 against the CPU's 218, its
   strain thousands of per cent, unbroken: the GPU does not pull it back
   into shape as the CPU does (its far joins, solved by the 3D offset, may
   be why). The rigid one agrees (133 and 136). And the bodies' marks go
   back to none when the bodies change (a break anywhere): only a body
   easing out (a tenth to a fifth) loses its hysteresis for a step.
-- **`JOINS_BIG` never run:** the joins of a batch too big for shared
-  memory are reached by no scene, so unchecked (on WebGPU above all). A
-  scene that reaches it, checked on both.
+  Report what causes it (and why the rigid one agrees) before changing
+  the solver.
+- **G1. `JOINS_BIG` never run:** the joins of a batch too big for shared
+  memory are reached by no scene, so unchecked (on WebGPU above all). Add
+  a scene in `tools/data/scenes/` that reaches it (a body or batch over
+  the shared-memory limit: read `gpu_physics.cpp` for the size) and
+  confirm it is reached (a temporary print, removed before committing).
+  Checked: it runs on `--gpu` and in `tools/web-check.sh` without errors,
+  and its timeline on the GPU is near the CPU's (the middles within a few
+  units over 10 s; write the numbers here). If the GPU and the CPU part
+  far, stop and write it down here: that is a bug for Opus, not to be
+  fixed overnight.
 
 ## Shapes as rigid bodies: a pose, the drawing walked from it (12) — planned (2026-12-06)
 
@@ -151,12 +211,21 @@ picture of the placed points is enough.
 
 Small and on their own, done between 12's steps:
 
-- **Skins on the GPU, sent once.** The skins drawn solid go to the GPU
+- **S1. Skins on the GPU, sent once.** The skins drawn solid go to the GPU
   every frame (the whole SkinSheet): sent once, again only when the bodies
-  or what is solid change.
-- **Reads on WebGPU lag two or three frames** (the step before's copy,
+  or what is solid change (a body added or removed, a break, the solid
+  look switched). Checked: `tools/compare.sh` and `tools/compare.sh
+  --gpu` all the same (the physics is untouched). `mobius-check` does not
+  draw solid skins, so the pictures come from the demo
+  (`~/workspaces/mobius-demo`, built against this tree with `make
+  MOBIUS=../mobius`; its `tools/shot.sh` with `SOLID=1`, see its README):
+  the creatures scene and the break scene, before and after, the same
+  pixel for pixel, the break scene shot after its first breaks. Nothing
+  is committed in the demo.
+- **S2. Reads on WebGPU lag two or three frames** (the step before's copy,
   back late): a held body's pull drawn from where it was; find why a
-  mapping takes that long, and shorten it.
+  mapping takes that long, and shorten it. Report the cause before
+  changing `WebGpuDevice`.
 
 ## Parked
 
