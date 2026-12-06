@@ -47,7 +47,7 @@ layout(std430, binding = 5) coherent buffer Flags
 };
 layout(std430, binding = 6) buffer Scratch { int scratch[]; }; // the searches' queues, a stretch a thread
 
-uniform float h, stepTime, friction, restitution, widest;
+uniform float h, stepTime, friction, restitution, widest, longJoin;
 uniform int count, buckets, colourCount, bodyCount, meetJoined, meetList, meetApart, apartCount, meetSelf;
 uniform int firstBatch, slotsAt, rangesAt, listAt, restsAt, constraintCount, springCount;
 
@@ -279,6 +279,89 @@ Link makeLink(int from, int to)
     if (known < 0)
         l.from = -1; // asked for: measured as far this once, looked up again next time
     return l;
+}
+
+// SurfaceParticleSpace::carryLink: a long join's link carried over to the
+// cells it now measures between (each end having crossed into a neighbour
+// at most), by composing the side it crossed onto it — the measure does not
+// jump where the search's shortest way changes as an end crosses a cell.
+// False if the link cannot be carried (the caller searches afresh).
+bool carryLink(inout Link l, int from, int to)
+{
+    if (l.kind == FAR)
+    {
+        // No unfolding to carry: the 3D offset, which asks nothing of the
+        // link. (A link never searched is not carried: the caller searches,
+        // and the search's unfold is what a join measures by.)
+        l.from = from;
+        l.to = to;
+        return true;
+    }
+    if (l.kind == 0 || (l.from == from && l.to == to))
+        return false; // never searched, or its own cells: the caller searches
+    if (l.kind == SIDE)
+    {
+        // The side's way as the unfolding it is: q at turn (c, −s) q, the
+        // side's shift off it.
+        l.kind = UNFOLDED;
+        vec2 sh = vec2(-l.c * l.sx - l.s * l.sy, l.s * l.sx - l.c * l.sy);
+        l.s = -l.s;
+        l.sx = sh.x, l.sy = sh.y;
+    }
+    else if (l.kind == SAME)
+    {
+        l.kind = UNFOLDED; // the one cell's chart into itself
+        l.c = 1.0, l.s = 0.0, l.sx = 0.0, l.sy = 0.0;
+    }
+    // The side each end crossed, if its new cell is a neighbour of its old.
+    int fromSide = -1, toSide = -1;
+    if (l.from != from)
+        for (int k = 0; k < 3; k++)
+            if (cells[from].neighbours[k] == l.from && cells[from].twin[k] >= 0)
+                fromSide = k;
+    if (l.to != to)
+        for (int k = 0; k < 3; k++)
+            if (cells[to].neighbours[k] == l.to && cells[to].twin[k] >= 0)
+                toSide = k;
+    if (fromSide < 0 && toSide < 0 && (l.from != from || l.to != to))
+        return false; // an end moved into a cell the link does not reach
+    l.from = from;
+    l.to = to;
+    if (fromSide >= 0)
+    {
+        // The entered cell's side composed at the end measured from: the
+        // unfolding's turn turned by the side's, its shift carried along it.
+        float c = cells[from].turnCos[fromSide], s = cells[from].turnSin[fromSide];
+        vec2 sh = sideShift(from, fromSide);
+        float nc = c * l.c + s * l.s, ns = c * l.s - s * l.c;
+        vec2 u = vec2(l.sx - sh.x, l.sy - sh.y);
+        l.sx = c * u.x + s * u.y;
+        l.sy = -s * u.x + c * u.y;
+        l.c = nc, l.s = ns;
+    }
+    if (toSide >= 0)
+    {
+        // The entered cell's side composed at the end measured to: the
+        // side's turn under the unfolding's, its shift laid in first.
+        float c = cells[to].turnCos[toSide], s = cells[to].turnSin[toSide];
+        vec2 sh = sideShift(to, toSide);
+        float nc = l.c * c - l.s * s, ns = l.c * s + l.s * c;
+        vec2 laid = vec2(l.c * sh.x - l.s * sh.y, l.s * sh.x + l.c * sh.y);
+        l.sx += laid.x, l.sy += laid.y;
+        l.c = nc, l.s = ns;
+    }
+    if (toSide >= 0)
+    {
+        // The entered cell's side composed at the end measured to: the
+        // side's turn under the unfolding's, its shift laid in first.
+        float c = cells[to].turnCos[toSide], s = cells[to].turnSin[toSide];
+        vec2 sh = sideShift(to, toSide);
+        float nc = l.c * c - l.s * s, ns = l.c * s + l.s * c;
+        vec2 laid = vec2(l.c * sh.x - l.s * sh.y, l.s * sh.x + l.c * sh.y);
+        l.sx += laid.x, l.sy += laid.y;
+        l.c = nc, l.s = ns;
+    }
+    return true;
 }
 
 // SurfaceParticleSpace::between from a link (cells different).
@@ -865,6 +948,11 @@ float fastAtan2(float y, float x)
 // broke 12 joins, the CPU none; break.json 394 breaks, its spread 115–275.)
 bool measuredFar = false;
 const float FAR_TRUST = 0.05, FAR_TURN = 0.1;
+// ParticleWorld::KEPT_OVER: the most a kept join's measure may sit over the
+// searched way before its link is searched afresh (its path gone the long
+// way round). A measure under the searched way is left: the straight line
+// to the unfolded other end cutting short across the link's strip (10b).
+const float KEPT_OVER = 0.002;
 vec2 towards(int ci, int li, int cellA, vec2 a, int cellB, vec2 b, out vec2 turn)
 {
     turn = vec2(1.0, 0.0);
@@ -877,10 +965,12 @@ vec2 towards(int ci, int li, int cellA, vec2 a, int cellB, vec2 b, out vec2 turn
 
 // Constraint ci's links brought up to date for its particles' cells now
 // (from, to: each link's; -1: none), as ParticleWorld::towards does before
-// measuring. In one place: GLSL copies a function into each call, and the
-// search's arrays copied into every solve weighed the whole shader down
-// (0.9 ms a substep against 0.2).
-void links(int ci, ivec2 first, ivec2 second)
+// measuring. A long join's (kept: its rest past longJoin) link carried
+// over to its cells when it can be, searched afresh when it cannot. In one
+// place: GLSL copies a function into each call, and the search's arrays
+// copied into every solve weighed the whole shader down (0.9 ms a substep
+// against 0.2).
+void links(int ci, ivec2 first, ivec2 second, bool kept)
 {
     for (int li = 0; li < 2; li++)
     {
@@ -889,7 +979,11 @@ void links(int ci, ivec2 first, ivec2 second)
             continue;
         Link l = constraints[ci].link[li];
         if (l.from != cells.x || l.to != cells.y)
-            constraints[ci].link[li] = makeLink(cells.x, cells.y);
+        {
+            if (!(kept && carryLink(l, cells.x, cells.y)))
+                l = makeLink(cells.x, cells.y);
+            constraints[ci].link[li] = l;
+        }
     }
 }
 
@@ -1077,11 +1171,11 @@ void main()
             int kind = constraints[ci].kind, slot = slotsAt + 3 * (start + t);
             int a = order[slot], b = order[slot + 1], c = order[slot + 2];
             if (kind == DISTANCE)
-                links(ci, ivec2(CELL(a), CELL(b)), ivec2(-1));
+                links(ci, ivec2(CELL(a), CELL(b)), ivec2(-1), constraints[ci].rest > longJoin);
             else if (kind == ANGLE)
-                links(ci, ivec2(CELL(b), CELL(a)), ivec2(CELL(b), CELL(c)));
+                links(ci, ivec2(CELL(b), CELL(a)), ivec2(CELL(b), CELL(c)), false);
             else if (kind == PIN)
-                links(ci, ivec2(CELL(a), constraints[ci].targetCell), ivec2(-1));
+                links(ci, ivec2(CELL(a), constraints[ci].targetCell), ivec2(-1), false);
             if (kind == DISTANCE)
                 solveDistance(ci, order[slot], order[slot + 1]);
             else if (kind == ANGLE)
@@ -1917,11 +2011,11 @@ void main()
 }
 )";
 // The uniforms' names, in GpuUniforms' order (its floats first).
-const char *UNIFORMS[] = {"h",          "stepTime",   "friction", "restitution", "widest",  "count",
-                          "buckets",    "colourCount", "bodyCount", "meetJoined", "meetList", "meetApart",
-                          "apartCount", "firstBatch", "slotsAt",  "rangesAt",    "listAt",   "restsAt",
-                          "constraintCount", "springCount", "meetSelf", "patchCount", "moveAfter"};
-constexpr int UNIFORM_COUNT = sizeof UNIFORMS / sizeof UNIFORMS[0], FLOAT_UNIFORMS = 5;
+const char *UNIFORMS[] = {"h",          "stepTime",   "friction", "restitution", "widest",  "longJoin",
+                          "count",      "buckets",    "colourCount", "bodyCount", "meetJoined", "meetList",
+                          "meetApart", "apartCount", "firstBatch", "slotsAt",  "rangesAt",    "listAt",
+                          "restsAt",   "constraintCount", "springCount", "meetSelf", "patchCount", "moveAfter"};
+constexpr int UNIFORM_COUNT = sizeof UNIFORMS / sizeof UNIFORMS[0], FLOAT_UNIFORMS = 6;
 static_assert(sizeof(GpuUniforms) == UNIFORM_COUNT * 4, "GpuUniforms: the uniforms in order, 4 bytes each");
 } // namespace
 

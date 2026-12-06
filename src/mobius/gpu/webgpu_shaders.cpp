@@ -66,10 +66,10 @@ struct Flags
 }
 struct Uniforms
 {
-    h: f32, stepTime: f32, friction: f32, restitution: f32, widest: f32,
+    h: f32, stepTime: f32, friction: f32, restitution: f32, widest: f32, longJoin: f32,
     count: i32, buckets: i32, colourCount: i32, bodyCount: i32, meetJoined: i32, meetList: i32, meetApart: i32,
     apartCount: i32, firstBatch: i32, slotsAt: i32, rangesAt: i32, listAt: i32, restsAt: i32,
-    constraintCount: i32, springCount: i32, meetSelf: i32, patchCount: i32, moveAfter: i32, unused: i32,
+    constraintCount: i32, springCount: i32, meetSelf: i32, patchCount: i32, moveAfter: i32,
 }
 @group(0) @binding(0) var<storage, read> cells: array<Cell>;
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
@@ -324,6 +324,94 @@ fn makeLink(fromT: i32, to: i32) -> Link
     if (known == 1) { return Link(UNFOLDED, fromT, to, laid.c, laid.s, laid.shift.x, laid.shift.y); }
     if (known < 0) { l.fromT = -1; } // asked for: measured as far this once
     return l;
+}
+
+// SurfaceParticleSpace::carryLink: a long join's link carried over to the
+// cells it now measures between (each end having crossed into a neighbour
+// at most), by composing the side it crossed onto it — the measure does not
+// jump where the search's shortest way changes as an end crosses a cell.
+// False if the link cannot be carried (the caller searches afresh).
+fn carryLink(l: ptr<function, Link>, fromT: i32, to: i32) -> bool
+{
+    if ((*l).kind == FAR)
+    {
+        // No unfolding to carry: the 3D offset, which asks nothing of the
+        // link. (A link never searched is not carried: the caller searches,
+        // and the search's unfold is what a join measures by.)
+        (*l).fromT = fromT;
+        (*l).to = to;
+        return true;
+    }
+    if ((*l).kind == 0 || ((*l).fromT == fromT && (*l).to == to)) { return false; } // never searched, or its own cells
+    if ((*l).kind == SIDE)
+    {
+        // The side's way as the unfolding it is: q at turn (c, −s) q, the
+        // side's shift off it.
+        (*l).kind = UNFOLDED;
+        let sh = vec2f(-(*l).c * (*l).sx - (*l).s * (*l).sy, (*l).s * (*l).sx - (*l).c * (*l).sy);
+        (*l).s = -(*l).s;
+        (*l).sx = sh.x;
+        (*l).sy = sh.y;
+    }
+    else if ((*l).kind == SAME)
+    {
+        (*l).kind = UNFOLDED; // the one cell's chart into itself
+        (*l).c = 1.0;
+        (*l).s = 0.0;
+        (*l).sx = 0.0;
+        (*l).sy = 0.0;
+    }
+    // The side each end crossed, if its new cell is a neighbour of its old.
+    var fromSide = -1;
+    var toSide = -1;
+    if ((*l).fromT != fromT)
+    {
+        for (var k = 0; k < 3; k++)
+        {
+            if (cells[fromT].neighbours[k] == (*l).fromT && cells[fromT].twin[k] >= 0) { fromSide = k; }
+        }
+    }
+    if ((*l).to != to)
+    {
+        for (var k = 0; k < 3; k++)
+        {
+            if (cells[to].neighbours[k] == (*l).to && cells[to].twin[k] >= 0) { toSide = k; }
+        }
+    }
+    if (fromSide < 0 && toSide < 0 && ((*l).fromT != fromT || (*l).to != to)) { return false; }
+    (*l).fromT = fromT;
+    (*l).to = to;
+    if (fromSide >= 0)
+    {
+        // The entered cell's side composed at the end measured from: the
+        // unfolding's turn turned by the side's, its shift carried along it.
+        let c = cells[fromT].turnCos[fromSide];
+        let s = cells[fromT].turnSin[fromSide];
+        let sh = sideShift(fromT, fromSide);
+        let nc = c * (*l).c + s * (*l).s;
+        let ns = c * (*l).s - s * (*l).c;
+        let u = vec2f((*l).sx - sh.x, (*l).sy - sh.y);
+        (*l).sx = c * u.x + s * u.y;
+        (*l).sy = -s * u.x + c * u.y;
+        (*l).c = nc;
+        (*l).s = ns;
+    }
+    if (toSide >= 0)
+    {
+        // The entered cell's side composed at the end measured to: the
+        // side's turn under the unfolding's, its shift laid in first.
+        let c = cells[to].turnCos[toSide];
+        let s = cells[to].turnSin[toSide];
+        let sh = sideShift(to, toSide);
+        let nc = (*l).c * c - (*l).s * s;
+        let ns = (*l).c * s + (*l).s * c;
+        let laid = vec2f((*l).c * sh.x - (*l).s * sh.y, (*l).s * sh.x + (*l).c * sh.y);
+        (*l).sx += laid.x;
+        (*l).sy += laid.y;
+        (*l).c = nc;
+        (*l).s = ns;
+    }
+    return true;
 }
 
 // SurfaceParticleSpace::between from a link (cells different).
@@ -843,6 +931,11 @@ fn fastAtan2(y: f32, x: f32) -> f32
 var<private> measuredFar: bool = false;
 const FAR_TRUST: f32 = 0.05;
 const FAR_TURN: f32 = 0.1;
+// ParticleWorld::KEPT_OVER: the most a kept join's measure may sit over the
+// searched way before its link is searched afresh (its path gone the long
+// way round). A measure under the searched way is left: the straight line
+// to the unfolded other end cutting short across the link's strip (10b).
+const KEPT_OVER: f32 = 0.002;
 fn towards(ci: i32, li: i32, cellA: i32, a: vec2f, cellB: i32, b: vec2f, turn: ptr<function, vec2f>) -> vec2f
 {
     *turn = vec2f(1.0, 0.0);
@@ -853,14 +946,39 @@ fn towards(ci: i32, li: i32, cellA: i32, a: vec2f, cellB: i32, b: vec2f, turn: p
 }
 
 // Constraint ci's links brought up to date for its particles' cells now.
-fn links(ci: i32, first: vec2i, second: vec2i)
+// A long join's (kept: its rest past uni.longJoin) link carried over to its
+// cells when it can be, searched afresh when it cannot.
+fn links(ci: i32, first: vec2i, second: vec2i, kept: bool, pa: vec2f, pb: vec2f)
 {
     for (var li = 0; li < 2; li++)
     {
         let pair = select(second, first, li == 0);
         if (pair.x < 0 || pair.x == pair.y) { continue; }
-        let l = constraints[ci].link[li];
-        if (l.fromT != pair.x || l.to != pair.y) { constraints[ci].link[li] = makeLink(pair.x, pair.y); }
+        var l = constraints[ci].link[li];
+        if (l.fromT != pair.x || l.to != pair.y)
+        {
+            if (!(kept && carryLink(&l, pair.x, pair.y))) { l = makeLink(pair.x, pair.y); }
+            constraints[ci].link[li] = l;
+        }
+        if (kept && li == 0)
+        {
+            // The kept measure checked against the searched way (makeLink's
+            // unfold kept between searches): sitting over it past KEPT_OVER
+            // of the rest is the link's path gone the long way round, and
+            // the measure is searched afresh there and then. Here, not in
+            // solveDistance: a branch in the measure's arithmetic changes
+            // what the compiler makes of it, and the timelines of scenes
+            // with no long joins drift by a hair.
+            var turnK: vec2f;
+            let lenK = length(via(l, pair.x, pa, pair.y, pb, &turnK));
+            let fresh = makeLink(pair.x, pair.y);
+            if (fresh.fromT >= 0)
+            {
+                var turnS: vec2f;
+                let lenS = length(via(fresh, pair.x, pa, pair.y, pb, &turnS));
+                if (lenK > lenS + constraints[ci].rest * KEPT_OVER) { constraints[ci].link[li] = fresh; }
+            }
+        }
     }
 }
 
@@ -933,8 +1051,8 @@ fn solveDistance(ci: i32, a: i32, b: i32)
     var turn: vec2f;
     let same = CELL(a) == CELL(b);
     measuredFar = false;
-    let ab = towards(ci, 0, CELL(a), AT(a), CELL(b), AT(b), &turn);
-    let len = sqrt(ab.x * ab.x + ab.y * ab.y);
+    var ab = towards(ci, 0, CELL(a), AT(a), CELL(b), AT(b), &turn);
+    var len = sqrt(ab.x * ab.x + ab.y * ab.y);
     let rest = constraints[ci].rest;
     let stretch = breakingOf(BODY(a)).stretch;
     if (measuredFar && abs(len - rest) > FAR_TRUST * rest) { return; }
@@ -1042,9 +1160,12 @@ fn solveColour(batch: i32, colour: i32, me: i32)
         let a = order[slot];
         let b = order[slot + 1];
         let c = order[slot + 2];
-        if (kind == DISTANCE) { links(ci, vec2i(CELL(a), CELL(b)), vec2i(-1)); }
-        else if (kind == ANGLE) { links(ci, vec2i(CELL(b), CELL(a)), vec2i(CELL(b), CELL(c))); }
-        else if (kind == PIN) { links(ci, vec2i(CELL(a), constraints[ci].targetCell), vec2i(-1)); }
+        if (kind == DISTANCE)
+        {
+            links(ci, vec2i(CELL(a), CELL(b)), vec2i(-1), constraints[ci].rest > uni.longJoin && uni.longJoin > 0.0, AT(a), AT(b));
+        }
+        else if (kind == ANGLE) { links(ci, vec2i(CELL(b), CELL(a)), vec2i(CELL(b), CELL(c)), false, AT(a), AT(b)); }
+        else if (kind == PIN) { links(ci, vec2i(CELL(a), constraints[ci].targetCell), vec2i(-1), false, AT(a), AT(b)); }
         if (kind == DISTANCE) { solveDistance(ci, a, b); }
         else if (kind == ANGLE) { solveAngle(ci, a, b, c); }
         else if (kind == PIN) { solvePin(ci, a); }

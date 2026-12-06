@@ -103,6 +103,7 @@ void GpuPhysics::upload(const ParticleWorld &world, bool constraints)
     particleCount = points.size();
     fill(PARTICLES, points.data(), points.size() * sizeof(ParticleWorld::Particle));
     widest = 0.0f;
+    longJoin = world.longJoin;
     for (const ParticleWorld::Particle &p : points)
         widest = std::max(widest, p.radius);
     if (grown)
@@ -477,6 +478,7 @@ GpuUniforms GpuPhysics::uniforms(float h, float stepTime, float friction, float 
     u.friction = friction;
     u.restitution = restitution;
     u.widest = widest;
+    u.longJoin = longJoin;
     u.count = static_cast<int>(particleCount);
     u.buckets = static_cast<int>(buckets);
     u.colourCount = colourCount;

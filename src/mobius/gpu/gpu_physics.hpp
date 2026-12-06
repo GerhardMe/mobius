@@ -167,6 +167,7 @@ private:
     GlDevice *glDevice = nullptr; // the device, if OpenGL's (it draws)
     size_t particleCount = 0, constraintCount = 0, buckets = 0;
     float widest = 0.0f; // the largest radius
+    float longJoin = 0.0f; // joins past it keep their chart link (ParticleWorld::longJoin)
     int bodyCount = 0, meetJoined = 0, meetList = 0, meetApart = 0, apartCount = 0;
     // The order buffer: the constraints by batch and colour, then each one's
     // particles' slots (in its batch's shared memory, or their indices),

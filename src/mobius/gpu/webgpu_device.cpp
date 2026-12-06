@@ -552,7 +552,6 @@ bool WebGpuDevice::draw(const BodyDrawer::Look &look, const GpuUniforms &u, int 
     struct Slot
     {
         GpuUniforms u;
-        int32_t unused;
         int32_t drawPass, distanceCount, filledCount, sampling, dotCorners, coreCorners;
         float eye[3], right[3], up[3], back[3], blood[3];
         float outlineShare, outlinePixels, calm, focal, nearZ, lift, linePixels, dotPixels, bodyLift, layerStep,
