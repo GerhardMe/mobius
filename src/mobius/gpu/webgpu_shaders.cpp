@@ -779,6 +779,7 @@ struct Constraint
     last: f32, damping: f32, shape: f32, limit: f32,
     broken: atomic<u32>,
     force: f32,
+    stacked: u32, // far from its rest at the step's start: not judged for breaking this step
     link: array<Link, 2>,
 }
 struct Breaking
@@ -937,10 +938,20 @@ fn solveDistance(ci: i32, a: i32, b: i32)
     let len = sqrt(ab.x * ab.x + ab.y * ab.y);
     let rest = constraints[ci].rest;
     let stretch = breakingOf(BODY(a)).stretch;
-    if (measuredFar && abs(len - rest) > FAR_TRUST * rest) { return; }
+    if (measuredFar && abs(len - rest) > FAR_TRUST * rest)
+    {
+        // Left alone, searched after the step — unless its body is marked
+        // (stacked: markStacked): then it is solved by its 3D offset, what
+        // a body stacked at one point opens out through; the mark keeps it
+        // from being judged, and the shifts are capped.
+        if (constraints[ci].stacked == 0u) { return; }
+    }
     let apart = len >= 1e-6; // else at one point: pushed apart along apartWay, not broken
     var breaks = false;
-    if (stretch > 0.0 && rest > 0.0 && !measuredFar && apart)
+    // Not judged while its body's joins read far from their rests on
+    // average (Mark), as ParticleWorld::solveDistance judges it.
+    let judged = constraints[ci].stacked == 0u;
+    if (stretch > 0.0 && rest > 0.0 && judged && !measuredFar && apart)
     {
         let strain = (len - rest) / rest;
         breaks = select(-strain / (COMPRESSION * stretch), strain / stretch, strain > 0.0) > 1.0;
@@ -971,12 +982,21 @@ fn solveAngle(ci: i32, i: i32, j: i32, k: i32)
     var turned = fastAtan2(cross2(u, w), dot(u, w)) - last;
     if (turned > PI) { turned -= 2.0 * PI; }
     else if (turned < -PI) { turned -= -2.0 * PI; }
-    if (measuredFar && abs(turned) > FAR_TURN) { return; }
+    if (measuredFar && abs(turned) > FAR_TURN)
+    {
+        // Left alone (nor unwrapped: a wrong angle would throw that off) —
+        // unless its body is marked (stacked): solved by its 3D offset,
+        // the mark keeping it from being judged.
+        if (constraints[ci].stacked == 0u) { return; }
+    }
     last += turned;
     constraints[ci].last = last;
     let error = last - constraints[ci].rest;
+    // Not judged while its body's joins read far from their rests on
+    // average (Mark), as ParticleWorld::solveAngle judges it.
+    let judged = constraints[ci].stacked == 0u;
     let bend = breakingOf(BODY(j)).bend;
-    let breaks = bend > 0.0 && abs(error) > bend && !measuredFar;
+    let breaks = bend > 0.0 && judged && abs(error) > bend && !measuredFar;
     if (breaks) { markBroken(ci); }
     let gi = perp(u) * (-1.0 / uu);
     let gk = perp(w) * (1.0 / ww);
@@ -1112,6 +1132,87 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
         solveColour(batch, colour, me);
         storageBarrier();
     }
+}
+)";
+
+// The bodies' mark scratch (GLSL's STACKED_WORDS): per body its ordinary
+// rest (the CPU gives it), then the sum and count of how far its distances
+// read from what they should, then the mark itself.
+const std::string STACKED_WORDS = R"(
+@group(0) @binding(21) var<storage, read_write> bodyStacked: array<atomic<u32>>;
+)";
+
+// Mark (GLSL's JOINS_MAIN under MARK): each distance measured (a stale
+// link by its 3D chord) and how far it reads from what it should summed
+// into its body's scratch; Mark2 takes the mean and marks.
+const std::string MARK_SLOTS = R"(
+fn CELL(i: i32) -> i32 { return particles[i].cell; }
+fn AT(i: i32) -> vec2f { return at(i); }
+fn VELOCITY(i: i32) -> vec2f { return velocityOf(i); }
+fn W(i: i32) -> f32 { return particles[i].inverseMass; }
+fn BODY(i: i32) -> i32 { return particles[i].body; }
+fn put(i: i32, cell: i32, p: vec2f, velocity: vec2f) { store(i, cell, p, velocity); }
+)";
+const std::string MARK_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let ci = i32(gid.x);
+    if (ci >= uni.constraintCount) { return; }
+    if (atomicLoad(&constraints[ci].broken) != 0u) { return; }
+    if (constraints[ci].kind != DISTANCE) { return; }
+    let body = max(0, particles[constraints[ci].a].body);
+    if (body >= uni.bodyCount) { return; }
+    let a = constraints[ci].a;
+    let b = constraints[ci].b;
+    let rest = constraints[ci].rest;
+    let span = particles[a].radius + particles[b].radius;
+    let should = select(bitcast<f32>(atomicLoad(&bodyStacked[body])), rest, rest >= 0.25 * span);
+    if (should <= 0.0) { return; }
+    // The measure without touching anything the solver uses: one cell
+    // plain; the join's own link where it is the cells' now (SIDE or
+    // UNFOLDED); else the 3D chord (farBetween), near enough to tell far
+    // from at rest (making a link would ask the search for it: GLSL's Mark).
+    var turn: vec2f;
+    var l = constraints[ci].link[0];
+    if (l.fromT != CELL(a) || l.to != CELL(b) || l.kind == FAR) { l = Link(FAR, CELL(a), CELL(b), 1.0, 0.0, 0.0, 0.0); }
+    var ab = AT(b) - AT(a);
+    if (CELL(a) != CELL(b)) { ab = via(l, CELL(a), AT(a), CELL(b), AT(b), &turn); }
+    let off = min(abs(length(ab) - should) / should, 4.0);
+    atomicAdd(&bodyStacked[uni.bodyCount + body], u32(off * 65536.0));
+    atomicAdd(&bodyStacked[uni.bodyCount * 2 + body], 1u);
+}
+)";
+
+// Mark2 (GLSL's MARK2_MAIN): each constraint's stacked word from its body's
+// mean, with the hysteresis markStacked has (marked over a fifth, at ease
+// under a tenth).
+const std::string MARK2_MAIN = R"(
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u)
+{
+    let ci = i32(gid.x);
+    if (ci >= uni.constraintCount) { return; }
+    if (atomicLoad(&constraints[ci].broken) != 0u)
+    {
+        constraints[ci].stacked = 1u;
+        return;
+    }
+    let body = max(0, particles[constraints[ci].a].body);
+    if (body >= uni.bodyCount)
+    {
+        constraints[ci].stacked = 1u;
+        return;
+    }
+    let count = atomicLoad(&bodyStacked[uni.bodyCount * 2 + body]);
+    var mean = 0.0;
+    if (count > 0u) { mean = f32(atomicLoad(&bodyStacked[uni.bodyCount + body])) / (65536.0 * f32(count)); }
+    let state = atomicLoad(&bodyStacked[uni.bodyCount * 3 + body]);
+    var now = 0u;
+    if (state != 0u) { now = select(0u, 1u, mean > 0.1); }
+    else { now = select(0u, 1u, mean > 0.2); }
+    atomicStore(&bodyStacked[uni.bodyCount * 3 + body], now);
+    constraints[ci].stacked = now;
 }
 )";
 
@@ -1951,6 +2052,8 @@ std::string webGpuSource(int program)
     case P::MOVE: return LIBRARY + MOVE_MAIN;
     case P::JOINS: return LIBRARY + JOINS_LIBRARY + JOINS_SHARED;
     case P::JOINS_BIG: return LIBRARY + JOINS_LIBRARY + JOINS_BIG;
+    case P::MARK: return LIBRARY + JOINS_LIBRARY + STACKED_WORDS + MARK_SLOTS + MARK_MAIN;
+    case P::MARK2: return LIBRARY + JOINS_LIBRARY + STACKED_WORDS + MARK_SLOTS + MARK2_MAIN;
     case P::WALLS: return LIBRARY + WALLS_MAIN;
     case P::CONTACTS: return LIBRARY + CONTACTS_MAIN;
     case P::SETTLE: return LIBRARY + SETTLE_MAIN;

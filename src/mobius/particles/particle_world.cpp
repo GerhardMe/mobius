@@ -353,8 +353,86 @@ void ParticleWorld::step(float dt)
     for (int s = 0; s < steps; s++)
     {
         gatherNearby(h * static_cast<float>(substeps));
+        markStacked();
         for (int i = 0; i < substeps; i++)
             substep(h, h * static_cast<float>((steps - s) * substeps - i - 1));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// markStacked — see the header: each constraint's stacked word from its
+// body's state. A body stacked at one point (laid past an open edge, or
+// put there) opens out over the next steps; its joins read anything at
+// all on the way — squashed to nothing, stretched to several times their
+// rest — and were judged and broken on that, though the way out is not
+// damage. What is judged is a body whose joins hold together: one whose
+// distances read their rests to a few per cent on average, as the
+// scenes' do even while one of them breaks (a crack is local; an
+// unfolding is not). So a body whose distances are far off their rests
+// ON AVERAGE has its joins not judged this step — the solving goes on,
+// which is what pulls the body into its shape. A join whose rest is a
+// fraction of its ends' radii added was measured on the collapsed body
+// (two at one point, in different triangles): it is measured against the
+// body's ordinary rest instead, or it would read settled for ever.
+// ---------------------------------------------------------------------------
+void ParticleWorld::markStacked()
+{
+    // Each body's ordinary rest (the mean of its distances' sane rests)
+    // and, on the way back, the mean of how far its distances read from
+    // what they should be.
+    const int bodies = bodyCount();
+    std::vector<float> sum(bodies, 0.0f), weight(bodies, 0.0f);
+    for (const Constraint &c : constraints)
+    {
+        if (c.kind != Kind::Distance || c.broken != 0u)
+            continue;
+        const Particle &a = points[c.a], &b = points[c.b];
+        const float span = a.radius + b.radius;
+        const int body = std::max(0, a.body);
+        if (c.rest >= 0.25f * span)
+        {
+            sum[body] += c.rest;
+            weight[body] += 1.0f;
+        }
+    }
+    if (static_cast<int>(stackedBody.size()) < bodies)
+        stackedBody.resize(bodies, 0.0f);
+    std::vector<float> off(bodies, 0.0f), count(bodies, 0.0f);
+    for (Constraint &c : constraints)
+    {
+        if (c.kind != Kind::Distance || c.broken != 0u)
+            continue;
+        const Particle &a = points[c.a], &b = points[c.b];
+        const float span = a.radius + b.radius;
+        const int body = std::max(0, a.body);
+        const bool sane = c.rest >= 0.25f * span;
+        const float typical = weight[body] > 0.0f ? sum[body] / weight[body] : 0.0f;
+        const float rest = sane ? c.rest : typical;
+        if (rest <= 0.0f)
+            continue;
+        // Measured afresh, not through the join's link (which the solver
+        // keeps and carries: a long join's is not to be searched again
+        // here), as the GPU's Mark measures.
+        const float length = towards(points[c.a].at, points[c.b].at).length();
+        const float share = std::fabs(length - rest) / rest;
+        off[body] += std::min(share, 4.0f);
+        count[body] += 1.0f;
+    }
+    for (Constraint &c : constraints)
+    {
+        if (c.kind == Kind::None || c.broken != 0u)
+        {
+            c.stacked = 1u;
+            continue;
+        }
+        const int body = std::max(0, points[c.a].body);
+        const float mean = count[body] > 0.0f ? off[body] / count[body] : 0.0f;
+        // Marked at a mean over a fifth; at ease once it has read under a
+        // tenth (hysteresis, so a body wavering about the mark does not
+        // flap its joins in and out of the judge).
+        float &state = stackedBody[body];
+        state = state > 0.5f ? (mean > 0.1f ? 1.0f : 0.0f) : (mean > 0.2f ? 1.0f : 0.0f);
+        c.stacked = state > 0.5f ? 1u : 0u;
     }
 }
 
@@ -630,6 +708,7 @@ void ParticleWorld::gatherNearby(float stepTime)
             const glm::vec3 d = where[j] - where[i];
             if (d.x * d.x + d.y * d.y + d.z * d.z < reach * reach)
                 pairs.push_back({static_cast<int>(i), static_cast<int>(j)});
+
         }
     }
     // The particles near each edge: those within its reach at some point of
@@ -945,15 +1024,19 @@ void ParticleWorld::solveDistance(Constraint &c, float h)
     const Vec2 ab = towards(a.at, b.at, turn, c.link[0]);
     const float length = ab.length();
     const bool apart = length >= 1e-6f; // else at one point: no way between them
-    if (apart && distanceShare(c, length) > 1.0f)
+    const Vec2 nA = apart ? ab * (1.0f / length) : apartWay(c.a, c.b);
+    const Vec2 nB = turnBy(nA, turn, same);
+    // Not judged while its body's joins read far from their rests on
+    // average (markStacked): what a body stacked at one point opens out
+    // through is not the body's shape, and was broken by it. The solving
+    // goes on: it pulls the body into its shape as it opens.
+    if (apart && c.stacked == 0u && distanceShare(c, length) > 1.0f)
     {
         c.broken = true;
         anyBroken.store(true, std::memory_order_relaxed);
     }
     const float lambda = -(length - c.rest) / (wa + wb + alpha);
     c.force = std::fabs(lambda) / (h * h);
-    const Vec2 nA = apart ? ab * (1.0f / length) : apartWay(c.a, c.b);
-    const Vec2 nB = turnBy(nA, turn, same);
     shift(a, nA * (-wa * lambda));
     shift(b, nB * (wb * lambda));
 }
@@ -982,7 +1065,10 @@ void ParticleWorld::solveAngle(Constraint &c, float h)
     c.last += turn;
     const float error = c.last - c.rest;
     const Breaking &limit = breakingOf(pj.body);
-    if (limit.bend > 0.0f && std::fabs(error) > limit.bend)
+    // Not judged while its body's joins read far from their rests on
+    // average (markStacked): what a body stacked at one point opens out
+    // through is not the body's shape, and was broken by it.
+    if (limit.bend > 0.0f && c.stacked == 0u && std::fabs(error) > limit.bend)
     {
         c.broken = true;
         anyBroken.store(true, std::memory_order_relaxed);
