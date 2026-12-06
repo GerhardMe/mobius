@@ -240,24 +240,30 @@ Triangulation triangulate(const std::vector<std::vector<Vec2>> &loops, float lon
             hi[1] = std::max(hi[1], double(p.y));
         }
     const double size = std::max(hi[0] - lo[0], hi[1] - lo[1]);
+    for (const std::vector<Vec2> &loop : loops)
+        out.given.push_back(std::vector<int>(loop.size(), -1));
     if (!(size > 0.0))
         return out;
     const double same = 1e-6 * size, tiny = 1e-6 * size * size; // (the drawing in floats)
 
     // The loops, each corner once (none on the one before, the last not
-    // on the first).
-    for (const std::vector<Vec2> &loop : loops)
+    // on the first); each given point's place among the kept (given).
+    for (size_t l = 0; l < loops.size(); l++)
     {
-        std::vector<int> kept;
-        for (Vec2 p : loop)
+        std::vector<int> kept, place;
+        for (Vec2 p : loops[l])
         {
             const Point q = {p.x, p.y};
             if (!kept.empty())
             {
                 const Point last = pts[kept.back()];
                 if (std::fabs(q.x - last.x) <= same && std::fabs(q.y - last.y) <= same)
+                {
+                    place.push_back(static_cast<int>(kept.size()) - 1);
                     continue;
+                }
             }
+            place.push_back(static_cast<int>(kept.size()));
             kept.push_back(static_cast<int>(pts.size()));
             pts.push_back(q);
         }
@@ -269,6 +275,8 @@ Triangulation triangulate(const std::vector<std::vector<Vec2>> &loops, float lon
             pts.resize(kept.empty() ? pts.size() : static_cast<size_t>(kept.front()));
             continue;
         }
+        for (size_t i = 0; i < place.size(); i++)
+            out.given[l][i] = kept[place[i] < static_cast<int>(kept.size()) ? place[i] : 0];
         out.loops.push_back(kept);
     }
 

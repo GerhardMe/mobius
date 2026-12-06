@@ -23,7 +23,7 @@ map maker built on it), which came out of the game Displaced.
 | `src/mobius/mobius.hpp` | the front: one include for what a program needs |
 | `src/mobius/core/` | small shared things: 2D vectors, a thread pool, a JSON reader |
 | `src/mobius/surface/` | the mesh as a surface: a flat chart per triangle, geodesic rays, picking (a ray against it), walls |
-| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes, `Grab` (a body held by a pointer) |
+| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes, `Grab` (a body held by a pointer), skins (`Skin`: a body's drawing moved with it, `posePoint` with its turn), jointed bodies (`JointedBody`: rigid parts and limbs from an SVG; `bendLimb`, `holdLimbTip`; how they are numbered: `docs/DESIGN.md`) |
 | `src/mobius/shapes/` | SVG drawings laid onto the surface as bodies or walls (cached in `.cache/`) |
 | `src/mobius/scene/` | scene files (JSON): a surface and bodies on it |
 | `src/mobius/gpu/` | the whole step on the GPU (`GpuPhysics`) on OpenGL (`GlDevice`) or WebGPU (`WebGpuDevice`), and the bodies drawn from its buffers (OpenGL) |
@@ -127,6 +127,14 @@ line for line), and `gpu.gpuMs / gpu.timed` is the GPU's own time a step
 so the CPU never waits for the GPU (breaks are then read when they are
 back), and `world.lateReads = true`, so drawing reads the step before's
 snapshot rather than waiting for this one.
+
+Which is faster depends on the machine and the world: `PhysicsChoice`
+advises (`src/mobius/gpu/physics_choice.hpp`). It starts by the particles
+(the CPU under 500, the GPU over 2,000), keeps the CPU while its own step
+costs under 10 ms and the display's rate holds, and otherwise has the host
+measure both (frames a second, each for a second) and keeps the faster.
+The host switches (`world.setGpu`) and measures; the demo does it in the
+browser.
 
 A body can be held by a pointer (`Grab`: dragged along the surface by
 capped springs, by a grip or whole, eased so it does not tear, stepped

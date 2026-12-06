@@ -20,6 +20,15 @@ bool LaidShapes::add(const std::string &path, const std::string &file, const Sur
     return true;
 }
 
+void LaidShapes::add(const SvgShape &shape, const std::string &file, const Surface::Place &place)
+{
+    Object object;
+    object.file = file;
+    object.place = place;
+    object.shape = shape;
+    objects.push_back(std::move(object));
+}
+
 namespace
 {
 // ---------------------------------------------------------------------------

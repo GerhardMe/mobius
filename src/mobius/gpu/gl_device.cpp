@@ -73,8 +73,28 @@ float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
 vec2 perp(vec2 v) { return vec2(-v.y, v.x); }
 vec2 turnBy(vec2 v, vec2 t, bool same) { return same ? v : vec2(t.x * v.x - t.y * v.y, t.y * v.x + t.x * v.y); }
 vec2 turnBack(vec2 v, vec2 t, bool same) { return same ? v : vec2(t.x * v.x + t.y * v.y, -t.y * v.x + t.x * v.y); }
-// The step's reach beyond touching (ParticleWorld::gatherNearby).
-float margin() { return max(1.0, 2.0 * uintBitsToFloat(fastestBits) * stepTime); }
+// The step's reach beyond touching (ParticleWorld::gatherNearby; at most
+// MARGIN_RADII of the widest radius).
+const float MARGIN_RADII = 16.0;
+float margin() { return max(1.0, min(2.0 * uintBitsToFloat(fastestBits) * stepTime, MARGIN_RADII * widest)); }
+// ParticleWorld::apartWay: the way from i to j, two at one point.
+vec2 apartWay(int i, int j)
+{
+    const float GOLDEN = 2.39996323;
+    float ri = sqrt(float(i) + 1.0), ti = GOLDEN * float(i);
+    float rj = sqrt(float(j) + 1.0), tj = GOLDEN * float(j);
+    return normalize(vec2(rj * cos(tj), rj * sin(tj)) - vec2(ri * cos(ti), ri * sin(ti)));
+}
+// ParticleWorld::shift's velocity: changed by v over the substep, to at
+// most CORRECTION_SPEED (or its speed before, if more).
+const float CORRECTION_SPEED = 500.0;
+vec2 corrected(vec2 velocity, vec2 v)
+{
+    float before = dot(velocity, velocity);
+    vec2 after = velocity + v * (1.0 / h);
+    float most = max(before, CORRECTION_SPEED * CORRECTION_SPEED), now = dot(after, after);
+    return now > most ? after * sqrt(most / now) : after;
+}
 
 float rayClosest(vec2 p, vec2 d, vec2 a, vec2 ab, float slack)
 {
@@ -327,7 +347,7 @@ void shift(int i, vec2 v)
 {
     if (v.x == 0.0 && v.y == 0.0)
         return;
-    vec2 velocity = velocityOf(i) + v * (1.0 / h);
+    vec2 velocity = corrected(velocityOf(i), v);
     int cell = particles[i].cell;
     vec2 p = at(i);
     go(cell, p, v, velocity);
@@ -767,7 +787,7 @@ void shiftSlot(int i, vec2 v)
 {
     if (v.x == 0.0 && v.y == 0.0)
         return;
-    vec2 velocity = VELOCITY(i) + v * (1.0 / h);
+    vec2 velocity = corrected(VELOCITY(i), v);
     int cell = CELL(i);
     vec2 p = AT(i);
     go(cell, p, v, velocity);
@@ -940,10 +960,11 @@ void solveDistance(int ci, int a, int b)
     vec2 ab = towards(ci, 0, CELL(a), AT(a), CELL(b), AT(b), turn);
     float len = sqrt(ab.x * ab.x + ab.y * ab.y);
     float rest = constraints[ci].rest, stretch = breakingOf(BODY(a)).stretch;
-    if (len < 1e-6 || (measuredFar && abs(len - rest) > FAR_TRUST * rest))
+    if (measuredFar && abs(len - rest) > FAR_TRUST * rest)
         return;
+    bool apart = len >= 1e-6; // else at one point: pushed apart along apartWay, not broken
     bool breaks = false;
-    if (stretch > 0.0 && rest > 0.0 && !measuredFar)
+    if (stretch > 0.0 && rest > 0.0 && !measuredFar && apart)
     {
         float strain = (len - rest) / rest;
         breaks = (strain > 0.0 ? strain / stretch : -strain / (COMPRESSION * stretch)) > 1.0;
@@ -952,7 +973,7 @@ void solveDistance(int ci, int a, int b)
     }
     float lambda = -(len - rest) / (wa + wb + alpha);
     constraints[ci].force = abs(lambda) / (h * h);
-    vec2 nA = ab * (1.0 / len);
+    vec2 nA = apart ? ab * (1.0 / len) : apartWay(a, b);
     vec2 nB = turnBy(nA, turn, same);
     shiftSlot(a, nA * (-wa * lambda));
     shiftSlot(b, nB * (wb * lambda));
@@ -1175,9 +1196,9 @@ void main()
             ab = via(l, cellA, a, cellB, at(j), turn);
         }
         float distance = length(ab);
-        if (distance >= reach || distance < 1e-6)
+        if (distance >= reach)
             continue;
-        vec2 nA = ab * (1.0 / distance);
+        vec2 nA = distance >= 1e-6 ? ab * (1.0 / distance) : apartWay(i, j);
         float overlap = (reach - distance) / (wa + wb);
         vec2 nB = turnBy(nA, turn, cellA == cellB);
         push += nA * (-wa * overlap);

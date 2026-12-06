@@ -520,6 +520,10 @@ void GpuPhysics::step(float h, int substeps, float friction, float restitution)
     const unsigned none = 0;
     device->write(FLAGS, FASTEST * 4, &none, 4);
     device->profile = profile;
+    // Only the step's run timed (gpuMs a step's time): WebGPU times one run
+    // at a time, the first begun once the last time is read, which was the
+    // snapshot's (a single small dispatch) every frame on the web.
+    device->timing = true;
     device->begin();
     const size_t n = particleCount;
     dispatch(PREPARE, n, 128, u);
@@ -554,6 +558,7 @@ void GpuPhysics::step(float h, int substeps, float friction, float restitution)
     // lattices' frame); meanwhile they are measured by their 3D offset.
     dispatch(SEARCH, MOST_REQUESTS, 64, u);
     device->end();
+    device->timing = false;
     steps++;
 }
 

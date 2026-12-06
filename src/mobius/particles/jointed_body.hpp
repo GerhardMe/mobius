@@ -35,6 +35,21 @@ namespace mobius
 // lie on each other at rest (beyond their roots) never meet. One skin over it all (Skin:
 // the rigid parts bound in the lattice, each limb's along its chain, its
 // root turning with the lattice), and the anchors bound as points of it.
+//
+// How it is numbered (docs/DESIGN.md, "Jointed bodies: what is numbered"),
+// from the drawing alone, kept so from now on: limbs[i] is the i-th part
+// with a spine of at least two points, in part order (Limb::part:
+// SvgShape::parts), and skin.chains[i] its chain; its particle k is spine
+// point k (root first), its segment k from particle k to k + 1, its angle
+// k the joint at particle k (0: the root's, against the rigid part).
+// anchors[i] is SvgShape::anchors[i]. skin.outlinePoint[o][k]: outline o's
+// point k (SvgShape::outlines) in the skin. Particle indices are the
+// world's; only their order within a limb is promised; the rigid part's
+// particles and triangles (and so the skin's other points, and their
+// indices) change with the spacing, the placing and the engine. Where the
+// rigid parts fill no lattice (none, or too small for the spacing: the one
+// thing above the spacing can change) the body is empty: no limbs, an
+// empty skin, no anchors.
 // ---------------------------------------------------------------------------
 struct JointedBody
 {
@@ -83,9 +98,15 @@ void bendLimb(ParticleWorld &world, const JointedBody &body, int limb, const std
 // damping ratio `damping` on its last segment's mass, its pull at most
 // maxForce, pushing back on `reaction` (a particle; -1: none), as
 // Displaced's holdLimbTip; spring: the hold's spring to change (-1: a new
-// one). Its spring (ParticleWorld::spring: its target moved, removeSpring
-// to let go).
+// one). targetVelocity: how fast the target moves (units/s, in its chart:
+// ParticleWorld::Spring), the damping then against the tip's velocity
+// relative to it, so a tip held to a moving point (a hand to a walking
+// head) keeps up instead of being dragged back; and the target moved on by
+// it each substep. Displaced gives the head's velocity at the target, each
+// substep. (A spring with a target velocity, or a reaction, is stepped on
+// the CPU: ParticleWorld::gpuCanStep.) Its spring (ParticleWorld::spring:
+// its target moved, removeSpring to let go).
 int holdLimbTip(ParticleWorld &world, const JointedBody &body, int limb, SpacePoint target, float maxForce,
-                float hertz, float damping, int reaction = -1, int spring = -1);
+                float hertz, float damping, int reaction = -1, int spring = -1, Vec2 targetVelocity = {0.0f, 0.0f});
 
 } // namespace mobius

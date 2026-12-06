@@ -41,8 +41,9 @@ std::vector<Vec2> curveTangents(const std::vector<Vec2> &dirs, Vec2 root)
 
 // Points bound in the skin's triangles (makeSkin): each to a triangle it is
 // in, found among those filed in its square of a grid (squares as wide as
-// the widest triangle), else (outside them all) the nearest of all
-// (bindPoint).
+// the widest triangle), the first of them in the body's order where it is
+// in more than one (on a side or corner they share: the one bindPoint
+// takes), else (outside them all) the nearest of all (bindPoint).
 void bindInTriangles(Skin &skin, const std::vector<size_t> &points)
 {
     float widest = 0.0f;
@@ -69,14 +70,16 @@ void bindInTriangles(Skin &skin, const std::vector<size_t> &points)
     {
         const Vec2 p = skin.drawing.points[i];
         Skin::Bind found{-1, {-1, -1, -1}, {0.0f, 0.0f, 0.0f}};
-        for (int dx = -1; dx <= 1 && found.triangle < 0; dx++)
-            for (int dy = -1; dy <= 1 && found.triangle < 0; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
             {
                 const auto cell = grid.find(square(p + Vec2{dx * widest, dy * widest}));
                 if (cell == grid.end())
                     continue;
                 for (int k : cell->second)
                 {
+                    if (found.triangle >= 0 && k > found.triangle)
+                        break; // (filed in the body's order)
                     const std::array<Vec2, 3> &t = skin.restTriangles[k];
                     std::array<float, 3> w;
                     if (weights(p, t[0], t[1], t[2], w) && w[0] >= 0.0f && w[1] >= 0.0f && w[2] >= 0.0f)
@@ -247,16 +250,26 @@ Skin makeSkin(const std::vector<std::vector<Vec2>> &loops, const std::vector<int
         if (std::find(groups.begin(), groups.end(), std::make_pair(loopPart[k], pieceOf(k))) == groups.end())
             groups.push_back({loopPart[k], pieceOf(k)});
     std::vector<int> pointPart;
+    for (const std::vector<Vec2> &loop : loops)
+        skin.outlinePoint.push_back(std::vector<int>(loop.size(), -1));
     for (const auto &[part, piece] : groups)
     {
         if ((part < 0 && skin.triangles.empty()) || part >= static_cast<int>(chains.size()))
             continue;
         std::vector<std::vector<Vec2>> own;
+        std::vector<size_t> ownLoop;
         for (size_t k = 0; k < loops.size(); k++)
             if (loopPart[k] == part && pieceOf(k) == piece)
+            {
                 own.push_back(loops[k]);
+                ownLoop.push_back(k);
+            }
         const Triangulation cut = triangulate(own, longest);
         const int first = static_cast<int>(skin.drawing.points.size());
+        for (size_t j = 0; j < ownLoop.size(); j++)
+            for (size_t i = 0; i < cut.given[j].size(); i++)
+                if (cut.given[j][i] >= 0)
+                    skin.outlinePoint[ownLoop[j]][i] = cut.given[j][i] + first;
         const int numbered = static_cast<int>(std::lower_bound(order.begin(), order.end(), piece) - order.begin());
         skin.drawing.points.insert(skin.drawing.points.end(), cut.points.begin(), cut.points.end());
         for (std::array<int, 3> t : cut.triangles)
@@ -352,11 +365,24 @@ void SkinSheet::add(const Skin &skin, const std::vector<int> &pieceShape)
     }
 }
 
-// ---------------------------------------------------------------------------
-// posePoint, pose — see the header.
-// ---------------------------------------------------------------------------
-SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector<ParticleWorld::Particle> &particles,
-                     const ParticleSpace &space)
+namespace
+{
+// The rotation nearest the 2x2 map whose columns are mx, my (where the
+// drawing's x and y axes go), the map mirrored first where hand is -1
+// (SkinTurn): its unit axis; along x where the map has no turn to give.
+Vec2 nearestTurn(Vec2 mx, Vec2 my, float hand)
+{
+    // m · diag(1, hand): columns mx, my × hand; its rotation part (polar
+    // decomposition, 2D): the angle of (m00 + m11, m10 - m01).
+    const Vec2 ny = my * hand;
+    const Vec2 axis = {mx.x + ny.y, mx.y - ny.x};
+    return axis.lengthSq() > 1e-20f ? axis.normalized() : Vec2{1.0f, 0.0f};
+}
+
+// The pose of a bound point (posePoint, see the header), and its turn
+// where `turn` is given.
+SpacePoint poseBound(const Skin &skin, const Skin::Bind &bind, const std::vector<ParticleWorld::Particle> &particles,
+                     const ParticleSpace &space, SkinTurn *turn)
 {
     if (bind.chain >= 0)
     {
@@ -417,7 +443,25 @@ SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector
             across *= (Skin::FOLD_START + Skin::FOLD_EASE * std::tanh((inward - Skin::FOLD_START) / Skin::FOLD_EASE)) /
                       inward;
         const Vec2 way = on + along * bind.local.x + left * across;
-        return way.lengthSq() > 0.0f ? space.move(origin, way) : origin;
+        if (!turn)
+            return way.lengthSq() > 0.0f ? space.move(origin, way) : origin;
+        // The turn: the rest curve's tangent at the same place (rest in the
+        // drawing's terms) taken to the tangent now; the drawing's axes go
+        // where that map takes them (along the rest tangent: along; across
+        // it: left).
+        std::vector<Vec2> dirs;
+        for (size_t j = 0; j + 1 < chain.spine.size(); j++)
+            dirs.push_back((chain.spine[j + 1] - chain.spine[j]).normalized());
+        const std::vector<Vec2> restT = curveTangents(dirs, dirs.front());
+        Vec2 restD1;
+        float restCurvature;
+        skinCurve(chain.spine[k], chain.spine[k + 1], restT[k], restT[k + 1], bind.u, restD1, restCurvature);
+        const Vec2 ra = restD1.normalized(), rl = {-ra.y, ra.x};
+        turn->hand = hand;
+        turn->axis = nearestTurn(along * ra.x + left * rl.x, along * ra.y + left * rl.y, hand);
+        if (way.lengthSq() == 0.0f)
+            return origin;
+        return space.move(origin, way, &turn->axis);
     }
     // From the particle weighed most (the shortest walk: a corner on a
     // particle is that particle's place).
@@ -430,7 +474,47 @@ SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector
     for (int k = 0; k < 3; k++)
         if (k != from && bind.weight[k] != 0.0f)
             way = way + space.between(a, particles[bind.particle[k]].at) * bind.weight[k];
-    return way.lengthSq() > 0.0f ? space.move(a, way) : a;
+    if (!turn)
+        return way.lengthSq() > 0.0f ? space.move(a, way) : a;
+    // The turn: the map taking the triangle's rest sides (from its corner
+    // 0) to its sides now, in a's chart; mirrored where it turns over.
+    *turn = SkinTurn{};
+    if (bind.triangle >= 0)
+    {
+        const std::array<Vec2, 3> &r = skin.restTriangles[bind.triangle];
+        const Vec2 rb = r[1] - r[0], rc = r[2] - r[0];
+        auto corner = [&](int j) {
+            return j == from ? Vec2{0.0f, 0.0f} : space.between(a, particles[bind.particle[j]].at);
+        };
+        const Vec2 q0 = corner(0), cb = corner(1) - q0, cc = corner(2) - q0;
+        const float det = rb.x * rc.y - rb.y * rc.x;
+        if (std::fabs(det) > 1e-12f)
+        {
+            // m = now · rest⁻¹: its columns, where the drawing's x and y go.
+            const Vec2 mx = (cb * rc.y - cc * rb.y) * (1.0f / det), my = (cc * rb.x - cb * rc.x) * (1.0f / det);
+            turn->hand = (cb.x * cc.y - cb.y * cc.x) * det < 0.0f ? -1.0f : 1.0f;
+            turn->axis = nearestTurn(mx, my, turn->hand);
+        }
+    }
+    if (way.lengthSq() == 0.0f)
+        return a;
+    return space.move(a, way, &turn->axis);
+}
+} // namespace
+
+// ---------------------------------------------------------------------------
+// posePoint, pose — see the header.
+// ---------------------------------------------------------------------------
+SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector<ParticleWorld::Particle> &particles,
+                     const ParticleSpace &space)
+{
+    return poseBound(skin, bind, particles, space, nullptr);
+}
+
+SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector<ParticleWorld::Particle> &particles,
+                     const ParticleSpace &space, SkinTurn &turn)
+{
+    return poseBound(skin, bind, particles, space, &turn);
 }
 
 void pose(const Skin &skin, const ParticleWorld &world, const ParticleSpace &space, SkinPose &out)

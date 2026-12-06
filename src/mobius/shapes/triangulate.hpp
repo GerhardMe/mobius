@@ -19,13 +19,17 @@ namespace mobius
 // as that. Out: the points (the loops' own first, then the halves), the
 // triangles (counter-clockwise: from +x towards +y) and the loops as
 // points (each the way it was given, its sides' halves in it). Loops of
-// fewer than three distinct points, or no area, are left out.
+// fewer than three distinct points, or no area, are left out. given: per
+// loop given, per point of it, its index in points: a point on the one
+// before it (within a millionth of the drawing's size) that one's, the
+// last ones on the first the first's; -1 throughout a loop left out.
 // ---------------------------------------------------------------------------
 struct Triangulation
 {
     std::vector<Vec2> points;
     std::vector<std::array<int, 3>> triangles;
     std::vector<std::vector<int>> loops;
+    std::vector<std::vector<int>> given;
 };
 Triangulation triangulate(const std::vector<std::vector<Vec2>> &loops, float longest = 0.0f);
 
