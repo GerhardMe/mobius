@@ -55,7 +55,7 @@ namespace mobius
 // body's joins); "drag" (1/s, default 0) and "particleMass" (default 1).
 // "material": "brittle" is rigid and brittle (as it was before strengths).
 //
-// A shape body (plan, step 10): "structure": "shape" on a drawing ("file")
+// A shape body (to be a pose: docs/PLAN.md, 12): "structure": "shape" on a drawing ("file")
 // or an outline shape ("shape": "triangle", "square", "rectangle",
 // "circle"), as
 //   { "name": "crate", "file": "crate.svg", "structure": "shape", "place": [x, y] }

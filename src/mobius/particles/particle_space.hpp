@@ -53,7 +53,7 @@ struct ChartLink
 // its number there), its neighbours, its chart in 3D (corner 0, the x and y
 // axes) and 1 / the cross product of corners 1 and 2 (to tell a chart
 // point's corner weights). All in one record, of 4-byte numbers only, so
-// the mesh is one array: what the GPU will hold (plan, step 6), the CPU
+// the mesh is one array: what the GPU holds, the CPU
 // reading the same.
 struct MeshCell
 {

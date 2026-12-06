@@ -10,7 +10,7 @@
 namespace mobius
 {
 // ---------------------------------------------------------------------------
-// GpuPhysics — the world's physics on the GPU (plan, step 6), for
+// GpuPhysics — the world's physics on the GPU (docs/DESIGN.md), for
 // ParticleWorld::gpu. Everything stays there: the mesh (SurfaceParticle-
 // Space's cells, MeshCell) and the walls go up once, the particles and
 // constraints when the CPU changed them, and nothing comes back but a few

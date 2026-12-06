@@ -84,7 +84,7 @@ ParticleFill addParticleFill(ParticleWorld &world, SpacePoint centre, const std:
                              float spacing, const ParticleMaterial &material, Vec2 x = {1.0f, 0.0f},
                              Vec2 y = {0.0f, 1.0f}, bool anyLoop = false, int body = -1);
 
-// A shape body (plan, step 10): a drawing's outline as a few particles at
+// A shape body (to be a pose: docs/PLAN.md, 12): a drawing's outline as a few particles at
 // its corners, its sides solid edges between them (ParticleWorld::addEdge),
 // held rigid by distances, never breaking (an atom). Each closed outline
 // that lies inside no other (an outer one; what lies inside, holes and

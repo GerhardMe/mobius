@@ -11,7 +11,7 @@
 namespace mobius
 {
 // ---------------------------------------------------------------------------
-// Skin — a body's drawing, moved where its particles are (docs/PLAN.md, 9):
+// Skin — a body's drawing, moved where its particles are:
 // its closed outlines (even-odd: holes kept) cut into triangles no side
 // longer than the body's spacing (triangulate), so it bends as the body
 // does, and each corner bound to the body's rest triangle it lies in (the
@@ -175,8 +175,8 @@ SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector
                      const ParticleSpace &space, SkinTurn &turn);
 
 // ---------------------------------------------------------------------------
-// SkinSheet — skins to draw solid (BodyDrawer::Look::skins: docs/PLAN.md,
-// 9b), laid out as the GPU reads them: per triangle of a skin its three
+// SkinSheet — skins to draw solid (BodyDrawer::Look::skins),
+// laid out as the GPU reads them: per triangle of a skin its three
 // corners (each bound as Skin::Bind, to a triangle of its body) and its
 // shape's number; the bodies' triangles the corners are bound to, each with
 // its sides' rest lengths. Drawn, a corner is where its weights put it

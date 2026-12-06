@@ -155,7 +155,7 @@ public:
     // An edge: a side of a body made solid along its length, between two of
     // its particles (a capsule: as thick as each end's radius at that end,
     // and between them in step), so a long side needs no particles along
-    // it (a shape's corners, plan step 10). What holds its ends apart is
+    // it (a shape's corners). What holds its ends apart is
     // the body's joins, as ever; the edge only meets things: a particle of
     // another body against it (pushed apart from its nearest point, the
     // push shared between the particle and the edge's two ends by where
@@ -164,7 +164,7 @@ public:
     // what it is tested against (a particle's: its ends as the space sees
     // them from there; a corner's: an end's), a straight segment there.
     // Its index. A world with edges steps on the CPU (the GPU's physics
-    // has none yet: plan, 10d).
+    // has none).
     struct Edge
     {
         int a, b;
@@ -406,7 +406,7 @@ public:
         float stretch = 0.0f, bend = 0.0f, energy = 0.0f;
     };
 
-    // The physics on the GPU (gpu/gpu_physics.hpp; plan, step 6), if set:
+    // The physics on the GPU (gpu/gpu_physics.hpp), if set:
     // the world's particles and constraints held there, every substep of a
     // step done there (motion, constraints, walls, contacts, bounce), and
     // nothing read back unless asked: the world fetches them (pull) when
@@ -609,8 +609,8 @@ private:
     // step; pulled if there is none).
     void read() const;
     mutable bool looked = false;
-    // Whether the GPU can step the world: no obstacles, no edges (plan,
-    // 10d), springs only of the grab's kind (see Gpu::setSprings).
+    // Whether the GPU can step the world: no obstacles, no edges,
+    // springs only of the grab's kind (see Gpu::setSprings).
     bool gpuCanStep() const;
     void stepOnGpu(float h, int steps);
     // The constraints by island (indices in order, the largest island
@@ -777,8 +777,8 @@ private:
     void collideObstacles(float ahead);
     void bounce();
 
-    // The particles and constraints are held as the GPU will hold them
-    // (plan, step 6): plain records of 4-byte numbers (no bool, no 1-byte
+    // The particles and constraints are held as the GPU holds them:
+    // plain records of 4-byte numbers (no bool, no 1-byte
     // enum), so a buffer is a copy of the array, read by the same offsets.
     static_assert(sizeof(Particle) == 48 && alignof(Particle) == 4 && std::is_trivially_copyable_v<Particle>,
                   "Particle: 4-byte numbers, as the GPU reads them");
