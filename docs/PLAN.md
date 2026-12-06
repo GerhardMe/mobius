@@ -695,6 +695,12 @@ Decided (2026-12-05, with the user):
     round a cone point (the throat's making: composed links once fed a
     rigid lattice four times its energy there), and is searched afresh
     there and then.
+  - Checked in the browser (the WGSL side, which wgpu-native cannot run
+    here): `shapes.json --webgpu` in headless Chromium runs the kept links
+    with the guard firing as designed; against the native GL run the
+    timeline agrees to the printed digit but the last decimal now and then
+    (the wasm host's rounding, the known "near"), and the ordinary scenes'
+    pictures stay byte for byte.
   - **Left open: the kept link's strip folded short.** The straight line
     to the unfolded other end can leave the strip of triangles the link
     carries (at the hump's apex, whose chart gap is wide) and cut short
