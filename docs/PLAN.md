@@ -862,7 +862,12 @@ and `--gpu`) the same line for line as before, and the browser's WebGPU
 break.json the same. Left: the scratch's mark goes back to none when the
 bodies change (`giveBodies`: a break anywhere); a body still reading far is
 marked again at the next step before anything is solved, so only one
-easing out (a tenth to a fifth) loses its hysteresis for a step.
+easing out (a tenth to a fifth) loses its hysteresis for a step. Open:
+creature.json's creature (not the rigid one above) stacked at its middle
+opens out on the CPU to a spread of 218 over 8 s but on the GPU to 693,
+its strain thousands of per cent, unbroken: the GPU does not pull it back
+into its shape as the CPU does (its far-measured joins, solved by the 3D
+offset, may be what differs).
 
 ## What is left (2026-12-05)
 
