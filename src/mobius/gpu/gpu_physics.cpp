@@ -176,7 +176,7 @@ void GpuPhysics::arrange(const ParticleWorld &world, const std::vector<ParticleW
     meetSelf = static_cast<int>(meet.size());
     reserve(MEET, (meet.size() + 2 * static_cast<size_t>(world.bodyCount()) + 1024) * sizeof(int));
     fill(MEET, meet.data(), meet.size() * sizeof(int));
-    giveBodies(world);
+    giveBodies(world, list);
 
     std::vector<int> root(particleCount);
     for (size_t i = 0; i < particleCount; i++)
@@ -503,9 +503,9 @@ void GpuPhysics::dispatch(Program p, size_t threads, size_t perGroup, const GpuU
 
 const char *GpuPhysics::programName(int program)
 {
-    static const char *names[PROGRAMS] = {"motion",  "joins",   "joins (big)", "walls",  "contacts", "settle",
-                                          "prepare", "count",       "scan",   "filing",   "gather",
-                                          "search",  "patch",   "springs",     "lasts",  "walls' gather", "draw"};
+    static const char *names[PROGRAMS] = {"motion",  "joins",   "joins (big)", "mark", "mark2", "walls", "contacts",
+                                          "settle",  "prepare", "count",       "scan", "filing", "gather",
+                                          "search",  "patch",   "springs",     "lasts", "walls' gather", "draw"};
     return program >= 0 && program < PROGRAMS ? names[program] : "?";
 }
 
@@ -519,6 +519,10 @@ void GpuPhysics::step(float h, int substeps, float friction, float restitution)
     // The fastest speed starts at none.
     const unsigned none = 0;
     device->write(FLAGS, FASTEST * 4, &none, 4);
+    // The bodies' mark sums and counts at none: Mark's mean is this
+    // step's, as markStacked's is.
+    if (!noMarks.empty())
+        device->write(BODY_STACKED, static_cast<size_t>(bodyCount) * 4, noMarks.data(), noMarks.size() * 4);
     device->profile = profile;
     // Only the step's run timed (gpuMs a step's time): WebGPU times one run
     // at a time, the first begun once the last time is read, which was the
@@ -532,6 +536,13 @@ void GpuPhysics::step(float h, int substeps, float friction, float restitution)
     dispatch(FILING, n, 128, u);
     dispatch(GATHER, n, 128, u);
     dispatch(GATHER_WALLS, n, 128, u);
+    // Each body's mark scratch (Mark): its joins summed, then Mark2 takes
+    // the mean and marks. A body whose joins read far from their rests on
+    // average is not judged for breaking this step: what a body stacked
+    // at one point opens out through is not the body's shape, and was
+    // broken by it.
+    dispatch(MARK, constraintCount, 128, u);
+    dispatch(MARK2, constraintCount, 128, u);
     for (int i = 0; i < substeps; i++)
     {
         if (i == 0 || springCount > 0)
@@ -608,7 +619,7 @@ bool GpuPhysics::broken(std::vector<int> &list)
     return whole;
 }
 
-void GpuPhysics::settle(const ParticleWorld &world, const std::vector<ParticleWorld::Constraint> &,
+void GpuPhysics::settle(const ParticleWorld &world, const std::vector<ParticleWorld::Constraint> &constraints,
                         const std::vector<int> &dropped, const std::vector<std::pair<int, int>> &bodies)
 {
     using Constraint = ParticleWorld::Constraint;
@@ -637,14 +648,20 @@ void GpuPhysics::settle(const ParticleWorld &world, const std::vector<ParticleWo
         dispatch(PATCH, patches.size() / 2, 64, u);
         device->end();
     }
-    giveBodies(world);
+    giveBodies(world, constraints);
 }
 
 // Each body's breaking and self contact (bodies split off since added): the
 // self contacts at the meet list's end (meetSelf; the room arrange left
 // there taken, else the list given again whole: a shader may have no more
-// than 16 storage buffers on NVIDIA's, and the contacts' have).
-void GpuPhysics::giveBodies(const ParticleWorld &world)
+// than 16 storage buffers on NVIDIA's, and the contacts' have). Then each
+// body's mark scratch (Mark): its ordinary rest, from the constraints as
+// kept here and the particles as kept (nothing fetched: this runs after a
+// break, in the frame), its sum, count and mark at none. (A body marked
+// is so marked again at the next step's Mark, before anything is solved,
+// while it still reads far: only one easing out, between a tenth and a
+// fifth, loses its hysteresis for a step.)
+void GpuPhysics::giveBodies(const ParticleWorld &world, const std::vector<ParticleWorld::Constraint> &constraints)
 {
     const std::vector<ParticleWorld::Breaking> &breaking = world.breakings();
     fill(BODIES, breaking.data(), breaking.size() * sizeof(ParticleWorld::Breaking));
@@ -658,9 +675,34 @@ void GpuPhysics::giveBodies(const ParticleWorld &world)
         std::vector<int> whole = meetGiven;
         whole.insert(whole.end(), self.begin(), self.end());
         fill(MEET, whole.data(), whole.size() * sizeof(int));
-        return;
     }
-    device->write(MEET, static_cast<size_t>(meetSelf) * sizeof(int), self.data(), self.size() * sizeof(int));
+    else
+        device->write(MEET, static_cast<size_t>(meetSelf) * sizeof(int), self.data(), self.size() * sizeof(int));
+    // Each body's ordinary rest (the mean of its distances' sane rests, as
+    // markStacked takes it), then its mark scratch at none.
+    const std::vector<ParticleWorld::Particle> &points = world.particlesKept();
+    std::vector<double> sum(std::max(bodyCount, 1), 0.0);
+    std::vector<int> weight(std::max(bodyCount, 1), 0);
+    for (const ParticleWorld::Constraint &c : constraints)
+    {
+        if (c.kind != ParticleWorld::Kind::Distance || c.broken != 0u)
+            continue;
+        const int body = std::max(0, points[c.a].body);
+        if (body < bodyCount && c.rest >= 0.25f * (points[c.a].radius + points[c.b].radius))
+        {
+            sum[body] += c.rest;
+            weight[body]++;
+        }
+    }
+    std::vector<uint32_t> scratch(4 * static_cast<size_t>(std::max(bodyCount, 1)), 0);
+    for (int b = 0; b < bodyCount; b++)
+    {
+        const float typical = weight[b] > 0 ? static_cast<float>(sum[b] / weight[b]) : 0.0f;
+        std::memcpy(&scratch[b], &typical, 4);
+    }
+    reserve(BODY_STACKED, scratch.size() * 4);
+    fill(BODY_STACKED, scratch.data(), scratch.size() * 4);
+    noMarks.assign(2 * static_cast<size_t>(std::max(bodyCount, 1)), 0);
 }
 
 void GpuPhysics::forget()

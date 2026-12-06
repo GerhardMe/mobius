@@ -143,6 +143,8 @@ public:
         MOVE,
         JOINS,
         JOINS_BIG,
+        MARK,
+        MARK2,
         WALLS,
         CONTACTS,
         SETTLE,
@@ -192,8 +194,9 @@ private:
     const SurfaceParticleSpace *space = nullptr;
     int wallsVersion = -1, springCount = 0;
     void giveWalls();
-    void giveBodies(const ParticleWorld &world);
+    void giveBodies(const ParticleWorld &world, const std::vector<ParticleWorld::Constraint> &constraints);
     std::vector<int> meetGiven; // the meet list as given, without its self contacts
+    std::vector<uint32_t> noMarks; // the bodies' mark sums and counts at none (written each step)
     int meetSelf = 0, distanceCount = 0;
     // A removed constraint's mark on the GPU (broken: 1 its own break, 2
     // gone with its arm).

@@ -283,6 +283,13 @@ public:
         pointsChanged = true; // it may be changed: given to the GPU again
         return points;
     }
+    // The particles as kept here, not fetched from the GPU: their bodies,
+    // radii and masses are this world's own (the GPU never changes them),
+    // their places and speeds as of the last fetch. For the GPU's
+    // bookkeeping after a break (GpuPhysics::giveBodies), which must not
+    // wait: particles() const fetched the world in the middle of a frame,
+    // and stepped differently after (drift.json's breaks).
+    const std::vector<Particle> &particlesKept() const { return points; }
     const ParticleSpace &space;
 
     // The contacts' friction (0: walls slick; 1: a sliding particle stopped
@@ -381,6 +388,10 @@ public:
         float limit = 0.0f;   // angle: how far it may turn from shape (0: none)
         uint32_t broken = 0;  // past its body's breaking this substep: removed after it
         float force = 0.0f;   // distance: its force in the last substep
+        // Not judged for breaking this step (markStacked): its body's joins
+        // read far from their rests on average. The GPU's joins read the
+        // same word (Mark).
+        uint32_t stacked = 0;
         // How its other particles' charts lie in the one it measures from
         // (distance: b's in a's; angle: i's and k's in j's), kept between
         // substeps (see ChartLink).
@@ -626,6 +637,13 @@ private:
     float substepTime = 1.0f; // this substep's length (s), for shift
 
     void substep(float h, float ahead);
+    // Each constraint's stacked word, once a step (markStacked): 1 while
+    // its body's joins read far from their rests on average, 0 at ease.
+    // The solver judges no breaking while the word is set: what a body
+    // stacked at one point opens out through is not the body's shape, and
+    // was broken by it. The measures are the solver's own (this only
+    // reads the word); the GPU's joins read the same word (Mark).
+    void markStacked();
     // The space's move and between, inline where it is flat.
     SpacePoint go(SpacePoint from, Vec2 v, Vec2 *carry) const
     {
@@ -688,6 +706,9 @@ private:
     void solvePin(const Constraint &c, float h);
     // The step's walls and pairs (see Nearby), for a step of h seconds.
     void gatherNearby(float h);
+    // Per body, whether its joins are not being judged (markStacked): its
+    // distances read far from their rests on average.
+    std::vector<float> stackedBody;
     void collideWalls(int index);
     void collideParticles();
     // The edges' contacts (see Edge): the step's particles against them,
@@ -710,7 +731,7 @@ private:
     // enum), so a buffer is a copy of the array, read by the same offsets.
     static_assert(sizeof(Particle) == 48 && alignof(Particle) == 4 && std::is_trivially_copyable_v<Particle>,
                   "Particle: 4-byte numbers, as the GPU reads them");
-    static_assert(sizeof(Constraint) == 116 && alignof(Constraint) == 4 && std::is_trivially_copyable_v<Constraint>,
+    static_assert(sizeof(Constraint) == 120 && alignof(Constraint) == 4 && std::is_trivially_copyable_v<Constraint>,
                   "Constraint: 4-byte numbers, as the GPU reads them");
     static_assert(sizeof(Edge) == 8 && alignof(Edge) == 4 && std::is_trivially_copyable_v<Edge>,
                   "Edge: 4-byte numbers, as the GPU will read them");

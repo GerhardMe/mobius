@@ -766,6 +766,39 @@ loaded for steadier numbers). A scratch program stacks a creature
 (6 ms a step). Not checked: the stacked case on the GPU. Left: a stacked
 breakable body still breaks (its joins squashed past their limit).
 
+**Both done (2026-12-06).** A stacked breakable body is not judged while it
+opens out (`markStacked`, DESIGN.md, the contacts): once a step each body's
+mean of how far its distances read from their rests (a join whose rest is
+a fraction of its ends' radii, measured on the collapsed body, against the
+body's ordinary rest); marked past a fifth, at ease under a tenth; its
+joins' `stacked` word set while marked, and no join with it set is judged
+(still solved). On the GPU the same in two passes before the substeps,
+Mark (each distance summed into its body's scratch, binding 21) and Mark2
+(the mean, the hysteresis, the words), GLSL and WGSL. On the way, three
+things the first GPU version had wrong: its hysteresis inverted (a marked
+body let go while it still read far); a stale link skipped rather than
+measured (a body stacked at one point, every link stale, was never
+counted, so never marked); and joins measured far left unsolved, which
+while a body opens out is most of them (the cloud spread to 1,100 units).
+A marked body's far joins are now solved by their 3D offset. Two more found
+checking the ordinary scenes: `giveBodies` read the world through
+`particles()` and `constraintList()`, which fetch it from the GPU — in the
+frame, after a break (`particlesKept`, and the list settle is given, now);
+and Mark making links (the unfolds' lookup asks the search for a missing
+pair) changed the search's queue and the steps after by a hair (Mark now
+measures through the join's own link or the 3D chord, touching nothing).
+Checked (scratch program: every particle of creature.json's creature at its
+middle; and `tools/data/scenes/creature-edge.json`, placed past the edge as
+Displaced did): CPU spread 0 → 133 over 8 s, the GPU's 136, no breaks on
+either (before: the GPU broke 89 joins, spread 1,100); the edge case runs
+on the CPU, OpenGL and the browser's WebGPU, no breaks. Every scene's
+timeline (break, hump, wormhole, shapes, shapes-stack, creature, drift; CPU
+and `--gpu`) the same line for line as before, and the browser's WebGPU
+break.json the same. Left: the scratch's mark goes back to none when the
+bodies change (`giveBodies`: a break anywhere); a body still reading far is
+marked again at the next step before anything is solved, so only one
+easing out (a tenth to a fifth) loses its hysteresis for a step.
+
 ## What is left (2026-12-05)
 
 Besides 10, in Mobius:
