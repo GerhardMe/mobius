@@ -73,7 +73,7 @@ struct BodyDrawer
         // filled in their halos' colour over the outline, so it shows only
         // round the edge, not in the gaps between halos.
         std::vector<int> filled;
-        // Bodies drawn solid (docs/PLAN.md, 9b): their skins (SkinSheet;
+        // Bodies drawn solid: their skins (SkinSheet;
         // none: null), each triangle of one written as a shape sample: its
         // colour's bytes its shape's number (red low, green high), its
         // light (blue: ambient, and the rest by how squarely the surface

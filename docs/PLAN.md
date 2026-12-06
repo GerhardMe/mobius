@@ -7,10 +7,9 @@ step with its checks and numbers, is `git show 09e11d9:docs/PLAN.md`.
 
 ## Working on it
 
-Read AGENTS.md first: a step at a
-time, each checked (pictures, numbers) and written here; commit and push
-only when asked; no frame may wait for the GPU (only `main` and JSPI
-exports may); headless only.
+Read AGENTS.md first: a step at a time, each checked (pictures,
+numbers) and written here; no frame may wait for the GPU (only `main`
+and JSPI exports may); headless only.
 
 - Where things are: skins `particles/skin.*` (Skin, SkinSheet), jointed
   bodies `particles/jointed_body.*`, shapes `particles/particle_shapes.*`,

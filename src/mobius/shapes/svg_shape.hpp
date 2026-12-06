@@ -18,7 +18,7 @@ namespace mobius
 // (loadSvgObject), without what only the game uses: textures, bumps, fog,
 // lights.
 //
-// A jointed body's (docs/PLAN.md, 9d), as Displaced reads its creature:
+// A jointed body's (docs/DESIGN.md, "Jointed bodies"), as Displaced reads its creature:
 // its parts (<g data-part="name">: each outline the part of the nearest
 // such group round it; part 0 what lies in none), a part's backbone
 // (data-spine="x,y x,y ...", root first: a soft part, a limb) and how the

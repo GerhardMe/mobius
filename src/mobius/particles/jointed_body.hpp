@@ -11,7 +11,7 @@ namespace mobius
 // ---------------------------------------------------------------------------
 // JointedBody — a body of rigid parts and soft limbs from a drawing that
 // says which is which (SvgShape's parts, spines, limbs and anchors:
-// docs/PLAN.md, 9d), as Displaced builds its creature from player.svg (its
+// docs/DESIGN.md, "Jointed bodies"), as Displaced builds its creature from player.svg (its
 // ParticlePhysics::build, addLimb, PlayerModel::load), without what is its
 // game's (the head's core meeting the walls, walking, swimming, the hands).
 //
