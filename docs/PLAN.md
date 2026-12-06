@@ -7,7 +7,7 @@ step with its checks and numbers, is `git show 09e11d9:docs/PLAN.md`.
 
 ## Working on it
 
-Read AGENTS.md first (here and in ~/workspaces/mobius-demo): a step at a
+Read AGENTS.md first: a step at a
 time, each checked (pictures, numbers) and written here; commit and push
 only when asked; no frame may wait for the GPU (only `main` and JSPI
 exports may); headless only.
@@ -30,14 +30,7 @@ exports may); headless only.
   end; the timeline is what counts). On this machine wgpu-native finds no
   device (`--webgpu`: "Parent device is lost"): the browser checks WGSL.
   Scratch programs linked against libmobius.a are kept out of the repo.
-  In the demo: `tools/shot.sh`, `tools/input-check.mjs`,
-  `make MOBIUS=../mobius`.
-- Deploying the demo: Mobius pushed, the demo's submodule checked out at
-  it, `nix flake update mobius`, `nix build .#site`, the demo pushed, then
-  `ssh server 'cd ~/mobiusDemo && scripts/server/redeploy.sh'`.
-- Test data: tools/data (Mobius's checks only); the demo's content in its
-  assets/ (creature.svg is Displaced's player.svg; starfish.svg from its
-  tools/gen_starfish.py).
+- Test data: tools/data (Mobius's checks only).
 
 ## Shapes: decided (2026-12-05, with the user)
 
@@ -155,8 +148,6 @@ picture of the placed points is enough.
   the shaders, its contacts in the solver's. Checked: the timelines on the
   CPU and the GPU together; no frame waits.
 
-The demo shows each as it lands (its `shapes` scene).
-
 ## Side jobs
 
 Small and on their own, done between 12's steps:
@@ -177,12 +168,12 @@ recognised when it comes.
   (its walks cross, its corners' distances drift far from the drawn
   ones; 12a measures that): whether it stops as at a wall or breaks, to
   decide with the user when a real scene meets it.
-- **Jointed bodies of shapes** (was 12g, for Displaced): the creature's
+- **Jointed bodies of shapes** (was 12g): the creature's
   head one shape, its limbs chains as now, a limb's root held at a point
   of the pose. After 12f.
 - **The fill and outline pass in Mobius.** It is the demo's (each pixel's
   shape, then filled or outlined by its neighbours); when a second user
-  (Displaced) needs it, Mobius gives it (shader text for WebGPU and
+  needs it, Mobius gives it (shader text for WebGPU and
   WebGL2, or a pass of its own).
 - **Speed, measured once on a quiet machine.** The GPU's step on the
   Intel was seen at 73–111 ms on break.json against 11–25 before (the
@@ -193,7 +184,7 @@ recognised when it comes.
   everywhere). Natively OpenGL is there, so this matters only if the web
   is found slow.
 - **The web's reach.** WebGPU without waiting (Safari's, so every iPhone
-  browser's: no JSPI, so no GPU physics there; the demo's B3 needs it):
+  browser's: no JSPI, so no GPU physics there):
   the setup and the readbacks asynchronous, then one build for all
   browsers. The physics in a worker (the page's thread waits on the
   thread pool). A build without threads (every object, the libraries
@@ -202,23 +193,3 @@ recognised when it comes.
 
 Dropped: ranking the CPU and the GPU where both hold the display's rate
 (`PhysicsChoice`: they tie, the CPU is kept, nothing wrong).
-
-## For the demo's and Displaced's plans
-
-- The demo: B2c, a Shapes window (drop shapes: picker, material, size;
-  copy and paste; with 12, shapes among them). Broken bodies drawn solid
-  stay as they are (pieces touching share an outline). A body dragged
-  across the throat from far is pulled into it (the grab's target laid
-  through a far chart; aim it along the surface). A grab's pull past the
-  surface's open edge (the ray met in the plane of the edge's triangle,
-  the spring pulling towards that point of its chart; the body still
-  stopped at the edge, the pull's line drawn to the pointer).
-- Displaced: 9f (its creature on Mobius's skins and limbs, its eyes
-  tracing the skin, its own physics check run again with it), its grips,
-  its swimming and its limbs' tuning. Limb skins on a curve (checked flat
-  only: on the hump, posed against drawn, where they part, and a skin
-  point's turn, `posePoint`'s `SkinTurn`). Skins over lattices crushed in
-  the throat turn over (some triangles face down): their folds measured,
-  kept from showing.
-
-Outside both: the Firefox setting in ~/GNOMS (home.nix) is not committed.
