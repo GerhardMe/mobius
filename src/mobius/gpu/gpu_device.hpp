@@ -40,6 +40,7 @@ enum GpuBuffer
     PATCHES,
     LAST_TURNS,
     SPRING_LIST,
+    BODY_STACKED = 21, // the bodies' mark scratch: typical rest, the sum and count of how far their distances read, the mark
     BODY_VERTICES = 22, // (the draw's: bindings past the physics' 21)
     NODE_SHARES,
     BODY_COLOURS,
