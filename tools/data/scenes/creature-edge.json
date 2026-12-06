@@ -1,0 +1,11 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "map": [1600, 800],
+  "duration": 8,
+  "moments": [0, 1.5, 3, 4.5, 6, 8],
+  "bodies": [
+    { "name": "creature at the edge", "file": "creature.svg", "scale": 3, "spacing": 6, "particleRadius": 2.1,
+      "at": [0, 64, 400], "material": "rigid" }
+  ]
+}

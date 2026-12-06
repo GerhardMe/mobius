@@ -620,6 +620,14 @@ bool meets(int i, int j)
 #endif
 )";
 
+// The bodies' mark scratch (Mark): per body its ordinary rest (the CPU
+// gives it), then the sum and count of how far its distances read from
+// what they should, then the mark itself. Binding 21: free between the
+// physics' (to 20) and the draw's (from 22).
+const char *STACKED_WORDS = R"(
+layout(std430, binding = 21) buffer BodyStacked { uint bodyStacked[]; };
+)";
+
 // The step's start: the fastest speed (for the margin), the buckets' counts
 // cleared.
 const char *PREPARE_MAIN = R"(
@@ -886,6 +894,7 @@ struct Constraint
     float last, damping, shape, limit;
     uint broken;
     float force;
+    uint stacked; // far from its rest at the step's start: not judged for breaking this step
     Link link[2];
 };
 struct Breaking
@@ -1055,10 +1064,20 @@ void solveDistance(int ci, int a, int b)
     float len = sqrt(ab.x * ab.x + ab.y * ab.y);
     float rest = constraints[ci].rest, stretch = breakingOf(BODY(a)).stretch;
     if (measuredFar && abs(len - rest) > FAR_TRUST * rest)
-        return;
+    {
+        // Left alone, searched after the step — unless its body is marked
+        // (stacked: markStacked): then it is solved by its 3D offset, what
+        // a body stacked at one point opens out through; the mark keeps it
+        // from being judged, and the shifts are capped.
+        if (constraints[ci].stacked == 0u)
+            return;
+    }
     bool apart = len >= 1e-6; // else at one point: pushed apart along apartWay, not broken
     bool breaks = false;
-    if (stretch > 0.0 && rest > 0.0 && !measuredFar && apart)
+    // Not judged while its body's joins read far from their rests on
+    // average (Mark), as ParticleWorld::solveDistance judges it.
+    bool judged = constraints[ci].stacked == 0u;
+    if (stretch > 0.0 && rest > 0.0 && judged && !measuredFar && apart)
     {
         float strain = (len - rest) / rest;
         breaks = (strain > 0.0 ? strain / stretch : -strain / (COMPRESSION * stretch)) > 1.0;
@@ -1089,12 +1108,21 @@ void solveAngle(int ci, int i, int j, int k)
     float turned = fastAtan2(cross2(u, w), dot(u, w)) - last;
     turned -= turned > PI ? 2.0 * PI : turned < -PI ? -2.0 * PI : 0.0;
     if (measuredFar && abs(turned) > FAR_TURN)
-        return; // (nor unwrapped: a wrong angle would throw that off)
+    {
+        // Left alone (nor unwrapped: a wrong angle would throw that off) —
+        // unless its body is marked (stacked): solved by its 3D offset,
+        // the mark keeping it from being judged.
+        if (constraints[ci].stacked == 0u)
+            return;
+    }
     last += turned;
     constraints[ci].last = last;
     float error = last - constraints[ci].rest;
+    // Not judged while its body's joins read far from their rests on
+    // average (Mark), as ParticleWorld::solveAngle judges it.
+    bool judged = constraints[ci].stacked == 0u;
     float bend = breakingOf(BODY(j)).bend;
-    bool breaks = bend > 0.0 && abs(error) > bend && !measuredFar;
+    bool breaks = bend > 0.0 && judged && abs(error) > bend && !measuredFar;
     if (breaks)
         markBroken(ci);
     vec2 gi = perp(u) * (-1.0 / uu), gk = perp(w) * (1.0 / ww), gj = (gi + gk) * -1.0;
@@ -1145,8 +1173,10 @@ void solvePin(int ci, int a)
     shiftSlot(a, toTarget * (-wa * lambda / distance));
 }
 
+#ifndef MARK2
 void main()
 {
+#ifndef MARK
     int batch = firstBatch + int(gl_WorkGroupID.x), me = int(gl_LocalInvocationID.x);
 #ifdef SHARED
     int first = order[rangesAt + 2 * batch], held = order[rangesAt + 2 * batch + 1];
@@ -1194,6 +1224,85 @@ void main()
     for (int t = me; t < held; t += JOIN_THREADS)
         store(order[listAt + first + t], sCell[t], sAt[t], sVelocity[t]);
 #endif
+#else
+    // Mark: the bodies' joins are not judged for breaking while they read
+    // far from their rests on average (markStacked on the CPU): what a
+    // body stacked at one point opens out through is not the body's
+    // shape, and was broken by it. This pass measures each distance and
+    // sums how far it reads into its body's scratch; Mark2 takes the mean
+    // and marks. Every distance is counted: a join whose link is stale is
+    // measured by its 3D chord. (Skipping those, a body stacked at one
+    // point — every link stale — was never counted, so never marked, and
+    // its joins were judged and broken by what it opened out through.)
+    int ci = int(gl_GlobalInvocationID.x);
+    if (ci >= constraintCount)
+        return;
+    if (constraints[ci].broken != 0u || constraints[ci].kind != DISTANCE)
+        return;
+    int body = max(0, particles[constraints[ci].a].body);
+    if (body >= bodyCount)
+        return;
+    int a = constraints[ci].a, b = constraints[ci].b;
+    float rest = constraints[ci].rest;
+    float span = particles[a].radius + particles[b].radius;
+    float should = rest >= 0.25 * span ? rest : uintBitsToFloat(bodyStacked[body]);
+    if (should <= 0.0)
+        return;
+    // The measure without touching anything the solver uses: one cell
+    // plain; the join's own link where it is the cells' now (SIDE or
+    // UNFOLDED); else the 3D chord (farBetween), near enough to tell far
+    // from at rest. (Making a link looks the pair up in the unfolds the
+    // search keeps, and asks for it if missing: the search's queue changed,
+    // and with it the steps after, by a hair: break.json, drift.json.)
+    vec2 turn;
+    Link l = constraints[ci].link[0];
+    if (l.from != CELL(a) || l.to != CELL(b) || l.kind == FAR)
+        l = Link(FAR, CELL(a), CELL(b), 1.0, 0.0, 0.0, 0.0);
+    vec2 ab = CELL(a) == CELL(b) ? AT(b) - AT(a) : via(l, CELL(a), AT(a), CELL(b), AT(b), turn);
+    float off = min(abs(length(ab) - should) / should, 4.0);
+    atomicAdd(bodyStacked[bodyCount + body], uint(off * 65536.0));
+    atomicAdd(bodyStacked[bodyCount * 2 + body], 1u);
+#endif
+}
+#endif
+)";
+
+// Mark2: each constraint's stacked word from its body's scratch (Mark
+// summed it): the mean of how far the body's distances read from what
+// they should, over everything so far (the scratch is not reset: a body
+// that has ever read far stays marked until its mean settles under the
+// tenth — the safe side, as markStacked's per-step mean is while a body
+// opens out). A body marked at a mean over a fifth is at ease once it
+// has read under a tenth (hysteresis, so a body wavering about the mark
+// does not flap its joins in and out of the judge): marked, it stays
+// marked while the mean reads over the tenth, as markStacked does. The
+// state lives in the scratch's last word per body; the constraints of a
+// body write the same word alike. A thread a constraint (only its word is
+// written). The sum and count are taken back to none: the mean is this
+// step's, not everything so far's.
+const char *MARK2_MAIN = R"(
+void main()
+{
+    int ci = int(gl_GlobalInvocationID.x);
+    if (ci >= constraintCount)
+        return;
+    if (constraints[ci].broken != 0u)
+    {
+        constraints[ci].stacked = 1u;
+        return;
+    }
+    int body = max(0, particles[constraints[ci].a].body);
+    if (body >= bodyCount)
+    {
+        constraints[ci].stacked = 1u;
+        return;
+    }
+    uint count = bodyStacked[bodyCount * 2 + body];
+    float mean = count > 0u ? float(bodyStacked[bodyCount + body]) / (65536.0 * float(count)) : 0.0;
+    uint state = bodyStacked[bodyCount * 3 + body];
+    uint now = state != 0u ? (mean > 0.1 ? 1u : 0u) : (mean > 0.2 ? 1u : 0u);
+    bodyStacked[bodyCount * 3 + body] = now;
+    constraints[ci].stacked = now;
 }
 )";
 
@@ -2030,6 +2139,9 @@ bool GlDevice::init()
         {P::MOVE, MOVE_MAIN},
         {P::JOINS, joins + "#define SHARED\n" + COMMON + JOINS_MAIN},
         {P::JOINS_BIG, joins + COMMON + JOINS_MAIN},
+        {P::MARK, joins + "#define MARK\n" + COMMON + STACKED_WORDS + std::string(JOINS_MAIN)},
+        {P::MARK2, joins + "#define MARK\n#define MARK2\n" + COMMON + STACKED_WORDS + std::string(JOINS_MAIN) +
+                       std::string(MARK2_MAIN)},
         {P::WALLS, WALLS_MAIN},
         {P::CONTACTS, CONTACTS_MAIN},
         {P::SETTLE, SETTLE_MAIN},
@@ -2049,7 +2161,8 @@ bool GlDevice::init()
     held.assign(GpuPhysics::PROGRAMS, std::vector<uint32_t>(UNIFORM_COUNT, 0));
     for (const auto &[program, source] : sources)
     {
-        const bool whole = program == P::JOINS || program == P::JOINS_BIG || program == P::PATCH ||
+        const bool whole = program == P::JOINS || program == P::JOINS_BIG || program == P::MARK ||
+                           program == P::MARK2 || program == P::PATCH ||
                            program == P::DRAW; // COMMON in, or not wanted
         programs[program] = glComputeProgram((version + (whole ? source : COMMON + source)).c_str(),
                                              GpuPhysics::programName(program));
