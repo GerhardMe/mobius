@@ -1051,10 +1051,6 @@ void ParticleWorld::solveDistance(Constraint &c, float h)
         // at rest while the true way is longer — the body rides out the
         // crossing squashed by that much, smoothly, instead of jumping
         // (left open, 10b).
-        static std::atomic<int> n{0};
-        if (n++ < 30)
-            fprintf(stderr, "FIRE drift=%f len=%f searched=%f\n", length - space.between(a.at, b.at).length(), length,
-                    space.between(a.at, b.at).length());
         space.link(c.link[0], a.at.cell, b.at.cell);
         ab = towards(a.at, b.at, turn, c.link[0], keep);
         length = ab.length();
