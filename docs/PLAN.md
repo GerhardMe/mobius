@@ -84,6 +84,45 @@ scene differs, the exit code is non-zero); then the change undone.
 - At the end, under the step here: what was done, the check's output, and
   anything left open.
 
+**T1, done (2026-12-06).** `tools/compare.sh` as written: base `HEAD`
+by default, built in `.cache/base-<sha>/` (git archive, git init, git add
+-A, `nix develop -c make`; kept), the working tree with `make` in the
+repo root; the checks are the freshly built ones there and in
+`.cache/base-<sha>/`; both checks run on every scene in
+`tools/data/scenes/*.json` with the flags, from the repo root (so the
+`.cache/` laid-objects are read alike); the runs' stdout diffed after
+the noise below is dropped; a run with fewer than 10 timeline lines is
+failed. The per-run stdout and png are in `.cache/compare/` (gitignored),
+cleaned each run. One line per scene (the scene path as
+`tools/data/scenes/<name>.json`): `same`, `differs` or `failed`; the exit
+status is 0 iff every line says `same`.
+
+Interpretation decided for this step: (1) A run with fewer than 10
+timeline lines counts as failed: a run's timeline lines are its stdout
+lines that are part of the step-by-step record: the `  t ...` half-second
+lines and the 4-space-indented body lines. (2) When diffing a base run
+against a working-tree run, drop from both (they carry paths, device
+names, timings or the png path, not the motion): lines starting with
+`Surface:`, the `<scene> on <surface>: N bodies, M particles` line, any
+`Physics on the GPU: ...` line, the `  N ms a frame` line, any `  GPU
+...` lines, and the `Saved ...`/`Could not save ...` line. (3) The
+per-scene output line: `<scene>: same`, `<scene>: differs` or
+`<scene>: failed` (scene path as `tools/data/scenes/<name>.json`). Exit
+status 0 iff every line says "same".
+
+Checked: clean tree, `nix develop -c bash -c 'tools/compare.sh'`: all
+eight scenes (break, creature-edge, creature, drift, hump, shapes,
+shapes-stack, wormhole) `same`, exit 0. One character of
+`CORRECTION_SPEED` (500.0f to 600.0f in
+`src/mobius/particles/particle_world.hpp`): creature-edge.json
+`differs` (its creature flies off; the other seven `same`), exit 1. The
+change undone (`git checkout --`): all eight `same`, exit 0. An
+unknown flag makes every scene `failed`, exit 1; `--webgpu` ran and
+agreed with the CPU (its "finds no device" note does not hold here: WebGPU
+on NVIDIA GeForce RTX 2080).
+
+Left open: nothing.
+
 ## Shapes: decided (2026-12-05, with the user)
 
 Large, simple bodies that move cheaply: a triangle, a square, a polygon
