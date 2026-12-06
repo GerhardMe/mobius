@@ -115,6 +115,22 @@ public:
         l.from = from;
         l.to = to;
     }
+    // A kept link carried over to the cells it now measures between (each
+    // end having crossed into a neighbour at most), by composing the side
+    // it crossed onto it: true if carried, so between measures the same
+    // unfolding the link held, without searching — the measure does not
+    // jump where the search's shortest way changes as a particle crosses a
+    // cell. False if the link cannot be carried (never searched, moved too
+    // far, no unfolding): the caller searches afresh (link). Here (a space
+    // that does not say): no.
+    virtual bool carryLink(ChartLink &l, int from, int to) const
+    {
+        (void)l, (void)from, (void)to;
+        return false;
+    }    // A cell's typical size (level units; 0: none, the flat level): what
+    // makes a join long, long enough that the search between its ends has
+    // room to take another path (ParticleWorld::longJoin).
+    virtual float cellSize() const { return 0.0f; }
     virtual Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &) const
     {
         return between(a, b, turn);
@@ -174,6 +190,7 @@ public:
     Vec2 between(SpacePoint a, SpacePoint b) const override;
     Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn) const override;
     void link(ChartLink &l, int from, int to) const override;
+    bool carryLink(ChartLink &l, int from, int to) const override;
     Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &l) const override;
     glm::vec3 position(SpacePoint p) const override
     {
@@ -184,6 +201,9 @@ public:
     const std::vector<MeshCell> &mesh() const { return cells; }
     const SurfaceWalls &wallList() const { return walls; }
     void wallsNear(SpacePoint p, float reach, std::vector<NearWall> &out) const override;
+    // A cell's typical size: the mesh's mean edge length (a join long
+    // against it has room to flip; see ParticleSpace::cellSize).
+    float cellSize() const override { return meanEdge; }
 
     static constexpr int UNFOLD_MOST = 4096;
 
@@ -205,6 +225,7 @@ private:
     unsigned serial;
     const SurfaceWalls &walls;
     std::vector<MeshCell> cells;
+    float meanEdge; // the mesh's mean edge length (see cellSize)
     // The cells as walkSurfaceRay asks for a mesh: charts[t], neighbours[t].
     struct Charts
     {

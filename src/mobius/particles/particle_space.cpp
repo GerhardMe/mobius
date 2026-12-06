@@ -18,6 +18,7 @@ SurfaceParticleSpace::SurfaceParticleSpace(const Surface &surface, const Surface
     static std::atomic<unsigned> made{0};
     serial = ++made;
     cells.resize(surface.triangles.size());
+    float edges = 0.0f;
     for (size_t t = 0; t < surface.triangles.size(); t++)
     {
         const std::array<int, 3> &v = surface.triangles[t];
@@ -28,6 +29,7 @@ SurfaceParticleSpace::SurfaceParticleSpace(const Surface &surface, const Surface
         const glm::vec3 n = glm::cross(e1, e2);
         const float ln = glm::length(n);
         const glm::vec3 y = ln > 0.0f ? glm::cross(n / ln, x) : glm::vec3(0.0f, 1.0f, 0.0f);
+        edges += l1 + glm::length(e2) + glm::length(surface.positions[v[2]] - surface.positions[v[1]]);
         const Surface::Chart &chart = surface.charts[t];
         const Vec2 c1 = chart.corner[1], c2 = chart.corner[2];
         const float det = c1.x * c2.y - c1.y * c2.x;
@@ -44,6 +46,7 @@ SurfaceParticleSpace::SurfaceParticleSpace(const Surface &surface, const Surface
         cell.inverseDet = std::fabs(det) > 1e-12f ? 1.0f / det : 0.0f;
         cell.unused[0] = cell.unused[1] = 0.0f;
     }
+    meanEdge = surface.triangles.empty() ? 0.0f : edges / static_cast<float>(3 * surface.triangles.size());
 }
 
 SpacePoint SurfaceParticleSpace::move(SpacePoint from, Vec2 v, Vec2 *carry) const
@@ -253,6 +256,89 @@ void SurfaceParticleSpace::link(ChartLink &l, int from, int to) const
     }
     else
         l.kind = ChartLink::Far;
+}
+
+// ---------------------------------------------------------------------------
+// carryLink — see the header. The link's numbers (a point q of `to`'s chart
+// lies at turn (c, s) q + shift in `from`'s) are composed with the side each
+// end crossed since (at most one a substep; both may have crossed, the two
+// compositions do not meet). An end's side is the entered cell's own (F1's
+// whose neighbour is F0): its numbers take the old cell's points into the
+// entered cell's chart, the same relation move carries a crossing vector by,
+// so the measure a substep after a crossing is the same way it was,
+// expressed in the chart entered — the search's answers would jump by up to
+// a unit where its shortest way changes (10a). A Side link is carried as the
+// unfolded one it is (the side's turn undone, its shift off it), a Same one
+// as the identity; a Far link carries as it is (its way is the 3D offset
+// either way).
+// ---------------------------------------------------------------------------
+bool SurfaceParticleSpace::carryLink(ChartLink &l, int from, int to) const
+{
+    if (l.kind == ChartLink::Far)
+    {
+        // No unfolding to carry: the 3D offset, which asks nothing of the
+        // link. (A link never searched is not carried: the caller searches,
+        // and the search's unfold is what a join measures by.)
+        l.from = from;
+        l.to = to;
+        return true;
+    }
+    if (l.kind == ChartLink::None || (l.from == from && l.to == to))
+        return false; // never searched, or its own cells: the caller searches
+    if (l.kind == ChartLink::Side)
+    {
+        // The side's way as the unfolding it is: q at turn (c, −s) q, the
+        // side's shift off it.
+        l.kind = ChartLink::Unfolded;
+        const Vec2 sh = {-l.c * l.shift.x - l.s * l.shift.y, l.s * l.shift.x - l.c * l.shift.y};
+        l.s = -l.s;
+        l.shift = sh;
+    }
+    else if (l.kind == ChartLink::Same)
+    {
+        l.kind = ChartLink::Unfolded; // the one cell's chart into itself
+        l.c = 1.0f;
+        l.s = 0.0f;
+        l.shift = {0.0f, 0.0f};
+    }
+    // The side each end crossed, if its new cell is a neighbour of its old.
+    int fromSide = -1, toSide = -1;
+    if (l.from != from)
+        for (int k = 0; k < 3; k++)
+            if (cells[from].neighbours[k] == l.from && cells[from].twin[k] >= 0)
+                fromSide = k;
+    if (l.to != to)
+        for (int k = 0; k < 3; k++)
+            if (cells[to].neighbours[k] == l.to && cells[to].twin[k] >= 0)
+                toSide = k;
+    if (fromSide < 0 && toSide < 0 && (l.from != from || l.to != to))
+        return false; // an end moved into a cell the link does not reach
+    l.from = from;
+    l.to = to;
+    if (fromSide >= 0)
+    {
+        // The entered cell's side composed at the end measured from: the
+        // unfolding's turn turned by the side's, its shift carried along it.
+        const float c = cells[from].turnCos[fromSide], s = cells[from].turnSin[fromSide];
+        const Vec2 shift = cells[from].shift[fromSide];
+        const float nc = c * l.c + s * l.s, ns = c * l.s - s * l.c;
+        l.shift = {c * (l.shift.x - shift.x) + s * (l.shift.y - shift.y),
+                   -s * (l.shift.x - shift.x) + c * (l.shift.y - shift.y)};
+        l.c = nc;
+        l.s = ns;
+    }
+    if (toSide >= 0)
+    {
+        // The entered cell's side composed at the end measured to: the
+        // side's turn under the unfolding's, its shift laid in first.
+        const float c = cells[to].turnCos[toSide], s = cells[to].turnSin[toSide];
+        const Vec2 shift = cells[to].shift[toSide];
+        const float nc = l.c * c - l.s * s, ns = l.c * s + l.s * c;
+        l.shift = l.shift + Vec2{l.c * shift.x - l.s * shift.y, l.s * shift.x + l.c * shift.y};
+        l.c = nc;
+        l.s = ns;
+    }
+    return true;
 }
 
 Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &l) const

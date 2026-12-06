@@ -655,6 +655,65 @@ Decided (2026-12-05, with the user):
     (1e-3) calm it (+10% at worst) but stretch it 2.4%. The fix is a
     measure that does not jump: a chart link per join kept as the
     particles move (the lead to decide, before 10c).
+
+  **Done (2026-12-06): long joins keep their chart link** (10b's last
+  point). A join longer than `longJoin` (three cells across,
+  `KEPT_JOIN_CELLS`, from the space's mean edge; the flat level none)
+  measures through the link it keeps, **carried** over to its particles'
+  new cells when each crossed into a neighbour (`ParticleSpace::carryLink`,
+  `ParticleWorld::towards` with `keep`): the side each end crossed,
+  composed onto the link, is the same relation `move` carries a crossing
+  vector by, so the measure is continuous where the search's shortest way
+  would change — the way and the turn from the one unfolding throughout.
+  Short joins are measured as before, so **every ordinary scene's timeline
+  is the same line for line** (break, hump, wormhole, drift, creature,
+  shapes-stack; CPU, and on the GPU break, hump, wormhole, drift,
+  creature, their pictures byte for byte). On the GPU the carry and the
+  check live in the joins' `links`, behind `#ifdef JOINS`, and *not* in
+  the measure itself: a branch in the measure's arithmetic changes what
+  the compiler makes of it, and the timelines of scenes with no long
+  joins drifted by a hair until it was moved out.
+  - Checked (a scratch program, the triangle at `hump.json`'s "rigid over
+    the hump" place, heading the same way at 30 units/s, run at five
+    starting offsets — the run is chaotic, so one run is not a measure):
+    of side 60, the worst energy excursion falls from +181% to +50%,
+    +592% to +21%, and so at every offset (the frames with its energy
+    moving over 1%, 414–430 of 480 to 195–299). Of side 20 (its joins
+    just past three cells, so kept too): 170 frames to 81 — the plan's
+    79 — the excursion as either build gives it here (+20%; the plan's
+    +11% was its own scratch's setting).
+  - `shapes.json`'s triangle (a scratch program over the scene itself):
+    its energy excursion over the hump falls from +69% (213 of 480
+    frames moving over 1%) to +6.3% (149 frames) — the plan's +224%/±2–6%
+    was this body; its worst strain rises from 3.1% to 6.2% (the fold,
+    below), and the scene's other shape bodies move with it (the
+    squares' Delaunay joins cross `longJoin` too; the lattices stay put
+    until a contact with a changed body, 10.3 to 10.2 units/s at the
+    end).
+  - The guard: a kept measure sitting **over** the searched way past
+    `KEPT_OVER` (a twentieth of the rest) is the path gone the long way
+    round a cone point (the throat's making: composed links once fed a
+    rigid lattice four times its energy there), and is searched afresh
+    there and then.
+  - **Left open: the kept link's strip folded short.** The straight line
+    to the unfolded other end can leave the strip of triangles the link
+    carries (at the hump's apex, whose chart gap is wide) and cut short
+    across it: the join then reads at rest while the true way is longer,
+    and the body rides the crossing out squashed — smoothly, without the
+    jolts (the triangle in `shapes.json` to 6.2%, climbing through the
+    crossing; the baseline's 3.1%), but strained. Re-searching when it
+    happens jolts worse than the baseline: each re-search is a jump of
+    the fold's depth, and the fold appears at once (the segment leaving
+    the strip is abrupt, up to a unit and a half), so no threshold tames
+    it — guarding both ways at half a percent of the rest gave +226% to
+    +482% in the scratch against the one-sided guard's +21% to +50%. An
+    *eased* link (its turn and shift following the searched one at a
+    bounded rate) pumps energy too: mid-ease the map is not a motion, and
+    its measure swings. The honest measure without a jump is the shortest
+    way *within the strip* — the funnel over the strip's triangles,
+    bending round the apex — which needs the link to keep its strip (the
+    path's triangles and their placements; ~10–20 for a shape's joins on
+    this mesh, capped, past the cap the searched measure as now).
 - **10c. Shapes meeting shapes.** Two shapes' sides against each other: a
   corner of each against the other's edges (what 10a gives), and two edges
   crossing in their middles (fast or thin: found by testing the segments

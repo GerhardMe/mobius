@@ -52,7 +52,7 @@ enum GpuBuffer
 // uniforms), set for each dispatch.
 struct GpuUniforms
 {
-    float h = 0.0f, stepTime = 0.0f, friction = 0.0f, restitution = 0.0f, widest = 0.0f;
+    float h = 0.0f, stepTime = 0.0f, friction = 0.0f, restitution = 0.0f, widest = 0.0f, longJoin = 0.0f;
     int count = 0, buckets = 0, colourCount = 0, bodyCount = 0, meetJoined = 0, meetList = 0, meetApart = 0,
         apartCount = 0, firstBatch = 0, slotsAt = 0, rangesAt = 0, listAt = 0, restsAt = 0, constraintCount = 0,
         springCount = 0, meetSelf = 0, patchCount = 0, moveAfter = 0;
