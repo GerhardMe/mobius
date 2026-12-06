@@ -93,14 +93,26 @@ Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b) const
 // ---------------------------------------------------------------------------
 // unfold — see the header. Each triangle reached laid beside the one it was
 // reached from: its chart into that one's (the shared side's turn undone,
-// its shift taken off), then on into from's.
+// its shift taken off), then on into from's. The search's queue and its
+// marks (a number per triangle, the search's own: none to clear) are kept
+// per thread between searches: allocated and hashed afresh each time, a
+// search was mostly malloc and a hash map's inserts (a body flung apart
+// asked thousands a step, each up to UNFOLD_MOST triangles).
 // ---------------------------------------------------------------------------
 bool SurfaceParticleSpace::unfold(int from, int to, Unfold &out) const
 {
+    struct Laid
+    {
+        int triangle;
+        Unfold into; // its chart into from's
+    };
     struct Kept
     {
         unsigned owner = 0;
         std::unordered_map<uint64_t, Unfold> found;
+        std::vector<Laid> queue;
+        std::vector<unsigned> mark; // per triangle: the search that reached it
+        unsigned search = 0;
     };
     thread_local Kept kept;
     if (kept.owner != serial || kept.found.size() > 4000000)
@@ -115,13 +127,16 @@ bool SurfaceParticleSpace::unfold(int from, int to, Unfold &out) const
         out = hit->second;
         return out.c != 0.0f || out.s != 0.0f;
     }
-    struct Laid
+    if (kept.mark.size() != cells.size() || ++kept.search == 0)
     {
-        int triangle;
-        Unfold into; // its chart into from's
-    };
-    std::vector<Laid> queue = {{from, Unfold{}}};
-    std::unordered_map<int, char> seen = {{from, 1}};
+        kept.mark.assign(cells.size(), 0);
+        kept.search = 1;
+    }
+    const unsigned search = kept.search;
+    std::vector<Laid> &queue = kept.queue;
+    queue.clear();
+    queue.push_back({from, Unfold{}});
+    kept.mark[from] = search;
     Unfold found{0.0f, 0.0f, {0.0f, 0.0f}}; // none: no turn
     for (size_t head = 0; head < queue.size() && queue.size() < static_cast<size_t>(UNFOLD_MOST); head++)
     {
@@ -130,9 +145,9 @@ bool SurfaceParticleSpace::unfold(int from, int to, Unfold &out) const
         for (int k = 0; k < 3; k++)
         {
             const int n = cells[u.triangle].neighbours[k];
-            if (n < 0 || chart.twin[k] < 0 || seen.count(n))
+            if (n < 0 || chart.twin[k] < 0 || kept.mark[n] == search)
                 continue;
-            seen[n] = 1;
+            kept.mark[n] = search;
             const float c = chart.turnCos[k], sn = chart.turnSin[k];
             Laid next;
             next.triangle = n;

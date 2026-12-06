@@ -110,7 +110,29 @@ fn turnBack(v: vec2f, t: vec2f, same: bool) -> vec2f
     return vec2f(t.x * v.x + t.y * v.y, -t.y * v.x + t.x * v.y);
 }
 // The step's reach beyond touching (ParticleWorld::gatherNearby).
-fn margin() -> f32 { return max(1.0, 2.0 * bitcast<f32>(atomicLoad(&flags.fastestBits)) * uni.stepTime); }
+const MARGIN_RADII: f32 = 16.0; // ParticleWorld::MARGIN_RADII
+fn margin() -> f32 { return max(1.0, min(2.0 * bitcast<f32>(atomicLoad(&flags.fastestBits)) * uni.stepTime, MARGIN_RADII * uni.widest)); }
+// ParticleWorld::apartWay: the way from i to j, two at one point.
+fn apartWay(i: i32, j: i32) -> vec2f
+{
+    let GOLDEN = 2.39996323;
+    let ri = sqrt(f32(i) + 1.0);
+    let ti = GOLDEN * f32(i);
+    let rj = sqrt(f32(j) + 1.0);
+    let tj = GOLDEN * f32(j);
+    return normalize(vec2f(rj * cos(tj), rj * sin(tj)) - vec2f(ri * cos(ti), ri * sin(ti)));
+}
+// ParticleWorld::shift's velocity: changed by v over the substep, to at
+// most CORRECTION_SPEED (or its speed before, if more).
+const CORRECTION_SPEED: f32 = 500.0;
+fn corrected(velocity: vec2f, v: vec2f) -> vec2f
+{
+    let before = dot(velocity, velocity);
+    let after = velocity + v * (1.0 / uni.h);
+    let most = max(before, CORRECTION_SPEED * CORRECTION_SPEED);
+    let now = dot(after, after);
+    return select(after, after * sqrt(most / now), now > most);
+}
 
 fn rayClosest(p: vec2f, d: vec2f, a: vec2f, ab: vec2f, slack: f32) -> f32
 {
@@ -359,7 +381,7 @@ fn place(i: i32, v: vec2f)
 fn shift(i: i32, v: vec2f)
 {
     if (v.x == 0.0 && v.y == 0.0) { return; }
-    var velocity = velocityOf(i) + v * (1.0 / uni.h);
+    var velocity = corrected(velocityOf(i), v);
     var cell = particles[i].cell;
     var p = at(i);
     go(&cell, &p, v, &velocity);
@@ -778,7 +800,7 @@ const COMPRESSION: f32 = 3.0;
 fn shiftSlot(i: i32, v: vec2f)
 {
     if (v.x == 0.0 && v.y == 0.0) { return; }
-    var velocity = VELOCITY(i) + v * (1.0 / uni.h);
+    var velocity = corrected(VELOCITY(i), v);
     var cell = CELL(i);
     var p = AT(i);
     go(&cell, &p, v, &velocity);
@@ -915,9 +937,10 @@ fn solveDistance(ci: i32, a: i32, b: i32)
     let len = sqrt(ab.x * ab.x + ab.y * ab.y);
     let rest = constraints[ci].rest;
     let stretch = breakingOf(BODY(a)).stretch;
-    if (len < 1e-6 || (measuredFar && abs(len - rest) > FAR_TRUST * rest)) { return; }
+    if (measuredFar && abs(len - rest) > FAR_TRUST * rest) { return; }
+    let apart = len >= 1e-6; // else at one point: pushed apart along apartWay, not broken
     var breaks = false;
-    if (stretch > 0.0 && rest > 0.0 && !measuredFar)
+    if (stretch > 0.0 && rest > 0.0 && !measuredFar && apart)
     {
         let strain = (len - rest) / rest;
         breaks = select(-strain / (COMPRESSION * stretch), strain / stretch, strain > 0.0) > 1.0;
@@ -925,7 +948,7 @@ fn solveDistance(ci: i32, a: i32, b: i32)
     }
     let lambda = -(len - rest) / (wa + wb + alpha);
     constraints[ci].force = abs(lambda) / (uni.h * uni.h);
-    let nA = ab * (1.0 / len);
+    let nA = select(apartWay(a, b), ab * (1.0 / len), apart);
     let nB = turnBy(nA, turn, same);
     shiftSlot(a, nA * (-wa * lambda));
     shiftSlot(b, nB * (wb * lambda));
@@ -1177,8 +1200,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u)
             ab = via(l, cellA, a, cellB, at(j), &turn);
         }
         let dist = length(ab);
-        if (dist >= reach || dist < 1e-6) { continue; }
-        let nA = ab * (1.0 / dist);
+        if (dist >= reach) { continue; }
+        let nA = select(apartWay(i, j), ab * (1.0 / dist), dist >= 1e-6);
         let overlap = (reach - dist) / (wa + wb);
         let nB = turnBy(nA, turn, cellA == cellB);
         push += nA * (-wa * overlap);

@@ -54,6 +54,23 @@ namespace mobius
 // "structure": "triangle" (the default), "square", "irregular" or "fitted" (a filled
 // body's joins); "drag" (1/s, default 0) and "particleMass" (default 1).
 // "material": "brittle" is rigid and brittle (as it was before strengths).
+//
+// A shape body (plan, step 10): "structure": "shape" on a drawing ("file")
+// or an outline shape ("shape": "triangle", "square", "rectangle",
+// "circle"), as
+//   { "name": "crate", "file": "crate.svg", "structure": "shape", "place": [x, y] }
+//   { "name": "wedge", "shape": "triangle", "size": 60, "structure": "shape",
+//     "at": [x, y, z], "towards": [1, 0, 0], "speed": 20 }
+// is not filled: its outline's corners are its particles (a long outline
+// simplified to within "tolerance", default 1 unit), its sides solid
+// edges, held rigid (stiffness as "material" says; it never breaks:
+// strength is ignored), its corners as round as "particleRadius" (default
+// half the spacing); a circle (not an oval) one particle as large as it.
+// It weighs "mass" (the whole), or what the same shape filled with
+// particles "spacing" apart of "particleMass" would. With "frozen": 1 it is
+// no body but walls in its drawing, laid as "objects" are (LaidShapes;
+// laidBodies keeps it to be saved): the static scenery, from the same
+// drawing.
 // duration and moments: how long the checks run it (s), and when they draw
 // it.
 // ---------------------------------------------------------------------------
@@ -82,6 +99,13 @@ struct Scene
         // round its middle) is filled in its structure (an older file's
         // "simple": 1, made rigid, unbreakable and fitted).
         float size = SIMPLE_SIZE, height = 0.0f;
+        // A shape body's (see above): its outline's tolerance, its mass (0:
+        // as filled).
+        float tolerance = 1.0f, mass = 0.0f;
+        bool shapeBody() const { return material.structure == Structure::Shape && (!file.empty() || outlined()); }
+        // Its drawing as one to lay (frozen): the file's, or the outline
+        // shape's, turned by rotation.
+        SvgShape drawing() const;
         // A drawing moved so its middle is at the start (a dropped one's:
         // "centred"); a body frozen into walls when loaded ("frozen": what a
         // saved map's frozen shapes are).
@@ -141,6 +165,9 @@ struct Scene
         std::vector<std::pair<int, SurfaceWalls::Wall>> walls;
     };
     std::vector<Frozen> frozen;
+    // Frozen shape bodies laid as walls (in laid, after the objects): kept
+    // to be saved.
+    std::vector<BodySpec> laidBodies;
     std::vector<std::vector<SurfaceWalls::Wall>> loadedWalls;
     // Freezes a body of world (made with spec) where it lies: its
     // outline (the edges of its triangles that only one has) as walls; the

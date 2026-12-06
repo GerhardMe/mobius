@@ -68,6 +68,9 @@ struct LaidShapes
     // Adds an object (its SVG loaded, turned and scaled) at a place.
     bool add(const std::string &path, const std::string &file, const Surface::Place &place, float rotation,
              float scale);
+    // Adds a drawing already loaded (turned and scaled as wanted: a frozen
+    // shape body's, Scene), named `file`, at a place.
+    void add(const SvgShape &shape, const std::string &file, const Surface::Place &place);
     // Lays every object on surface and files the walls into walls (with
     // walls already there kept); prints what each came to. cachePath, if
     // not empty: what laying works out is read from that file where it was

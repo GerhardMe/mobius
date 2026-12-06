@@ -542,6 +542,334 @@ ParticleFill addParticleFill(ParticleWorld &world, SpacePoint centre, const std:
 }
 
 // ---------------------------------------------------------------------------
+// shapeArea — see the header. Each loop's area, first and second moments
+// (the polygon formulas), counted positive or negative by how many loops it
+// lies inside (even-odd: a hole's taken out, an island in it put back).
+// ---------------------------------------------------------------------------
+ShapeArea shapeArea(const std::vector<std::vector<Vec2>> &loops)
+{
+    double area = 0.0, mx = 0.0, my = 0.0, second = 0.0;
+    for (size_t k = 0; k < loops.size(); k++)
+    {
+        const std::vector<Vec2> &loop = loops[k];
+        if (loop.size() < 3)
+            continue;
+        int depth = 0;
+        for (size_t o = 0; o < loops.size(); o++)
+            if (o != k && loops[o].size() >= 3 && insideLoops(loop[0], {loops[o]}))
+                depth++;
+        double a = 0.0, x = 0.0, y = 0.0, j = 0.0;
+        for (size_t i = 0; i < loop.size(); i++)
+        {
+            const Vec2 p = loop[i], q = loop[(i + 1) % loop.size()];
+            const double c = static_cast<double>(p.x) * q.y - static_cast<double>(q.x) * p.y;
+            a += c;
+            x += (p.x + q.x) * c;
+            y += (p.y + q.y) * c;
+            j += c * (static_cast<double>(p.x) * p.x + static_cast<double>(p.x) * q.x + static_cast<double>(q.x) * q.x +
+                      static_cast<double>(p.y) * p.y + static_cast<double>(p.y) * q.y + static_cast<double>(q.y) * q.y);
+        }
+        const double sign = (a < 0.0 ? -1.0 : 1.0) * (depth % 2 ? -1.0 : 1.0);
+        area += sign * a / 2.0;
+        mx += sign * x / 6.0;
+        my += sign * y / 6.0;
+        second += sign * j / 12.0;
+    }
+    ShapeArea out;
+    if (area <= 0.0)
+        return out;
+    out.area = static_cast<float>(area);
+    out.middle = {static_cast<float>(mx / area), static_cast<float>(my / area)};
+    // About the middle: the second moment about the origin less the area's
+    // at the middle's distance (parallel axes), over the area.
+    out.inertia = static_cast<float>((second - area * (out.middle.x * out.middle.x + out.middle.y * out.middle.y)) / area);
+    return out;
+}
+
+float shapeMass(float area, float spacing, float particleMass)
+{
+    return area * particleMass / (0.5f * std::sqrt(3.0f) * spacing * spacing); // a triangular lattice's share each
+}
+
+// ---------------------------------------------------------------------------
+// simplifyLoop — see the header. From the corner farthest from the first,
+// each half (first to it, it back to the first) kept as its farthest
+// corner from its chord while that is over tolerance, split there.
+// ---------------------------------------------------------------------------
+std::vector<Vec2> simplifyLoop(const std::vector<Vec2> &loop, float tolerance)
+{
+    const size_t n = loop.size();
+    if (n <= 3)
+        return loop;
+    size_t far = 0;
+    for (size_t i = 1; i < n; i++)
+        if ((loop[i] - loop[0]).lengthSq() > (loop[far] - loop[0]).lengthSq())
+            far = i;
+    std::vector<char> keep(n, 0);
+    keep[0] = keep[far] = 1;
+    std::vector<std::pair<size_t, size_t>> stack = {{0, far}, {far, n}}; // n: the first again
+    while (!stack.empty())
+    {
+        const auto [a, b] = stack.back();
+        stack.pop_back();
+        const Vec2 pa = loop[a], pb = loop[b % n];
+        float worst = -1.0f;
+        size_t at = a;
+        for (size_t i = a + 1; i < b; i++)
+        {
+            const float d = Vec2::distToSegment(loop[i], pa, pb);
+            if (d > worst)
+            {
+                worst = d;
+                at = i;
+            }
+        }
+        if (worst > tolerance)
+        {
+            keep[at] = 1;
+            stack.push_back({a, at});
+            stack.push_back({at, b});
+        }
+    }
+    std::vector<Vec2> out;
+    for (size_t i = 0; i < n; i++)
+        if (keep[i])
+            out.push_back(loop[i]);
+    // At least a triangle: the corner farthest from the two kept added.
+    while (out.size() < 3)
+    {
+        size_t best = 0;
+        float worst = -1.0f;
+        for (size_t i = 0; i < n; i++)
+            if (!keep[i] && Vec2::distToSegment(loop[i], out[0], out.back()) > worst)
+            {
+                worst = Vec2::distToSegment(loop[i], out[0], out.back());
+                best = i;
+            }
+        keep[best] = 1;
+        out.clear();
+        for (size_t i = 0; i < n; i++)
+            if (keep[i])
+                out.push_back(loop[i]);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// addParticleShape — see the header. The corners' masses: weights w as
+// even as can be (the least change from all 1) whose middle is the
+// drawing's (Σ w (p − c) = 0; a weight below 0 held at 0 and the rest
+// found again), scaled so their turning inertia Σ w |p − c|² is the
+// drawing's; what is left of the mass at the middle. A corner is never
+// massless (a massless particle is a fixed one): at least a thousandth of
+// an even share.
+// ---------------------------------------------------------------------------
+ParticleFill addParticleShape(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
+                              float tolerance, float mass, const ParticleMaterial &m, Vec2 x, Vec2 y, int body)
+{
+    auto chart = [&](Vec2 p) { return x * p.x + y * p.y; };
+    ParticleFill fill;
+    fill.body = body >= 0 ? body : world.addBody();
+    const ShapeArea drawn = shapeArea(loops);
+    // The outer loops, simplified, counter-clockwise, their corners set in.
+    std::vector<std::vector<Vec2>> outer;
+    for (size_t k = 0; k < loops.size(); k++)
+    {
+        if (loops[k].size() < 3)
+            continue;
+        bool inside = false;
+        for (size_t o = 0; o < loops.size() && !inside; o++)
+            inside = o != k && loops[o].size() >= 3 && insideLoops(loops[k][0], {loops[o]});
+        if (inside)
+            continue;
+        std::vector<Vec2> loop = simplifyLoop(loops[k], tolerance);
+        float area2 = 0.0f;
+        for (size_t i = 0; i < loop.size(); i++)
+            area2 += loop[i].x * loop[(i + 1) % loop.size()].y - loop[(i + 1) % loop.size()].x * loop[i].y;
+        if (area2 < 0.0f)
+            std::reverse(loop.begin(), loop.end());
+        std::vector<Vec2> in(loop.size());
+        for (size_t i = 0; i < loop.size(); i++)
+        {
+            const Vec2 before = loop[(i + loop.size() - 1) % loop.size()], at = loop[i], after = loop[(i + 1) % loop.size()];
+            const Vec2 d1 = (at - before).normalized(), d2 = (after - at).normalized();
+            const Vec2 n1 = {-d1.y, d1.x}, n2 = {-d2.y, d2.x}; // inwards (counter-clockwise)
+            const float bend = 1.0f + n1.dot(n2);
+            // (A hairpin's two sides nearly opposite: set in no more than
+            // four radii along their middle.)
+            const Vec2 shift = bend > 1.0f / 16.0f ? (n1 + n2) * (m.radius / bend) : (n1 + n2).normalized() * (4.0f * m.radius);
+            in[i] = at + shift;
+        }
+        outer.push_back(in);
+    }
+    std::vector<Vec2> points;
+    for (const std::vector<Vec2> &loop : outer)
+        points.insert(points.end(), loop.begin(), loop.end());
+    if (points.size() < 3 || drawn.area <= 0.0f)
+        return fill;
+    // The weights (see above).
+    const Vec2 c = drawn.middle;
+    const size_t n = points.size();
+    std::vector<float> w(n, 1.0f);
+    std::vector<char> held(n, 0);
+    for (int round = 0; round < 8; round++)
+    {
+        // w = 1 − R λ over those not held, λ from Rᵀ R λ = Rᵀ 1.
+        double a = 0.0, b = 0.0, d = 0.0, rx = 0.0, ry = 0.0;
+        for (size_t i = 0; i < n; i++)
+            if (!held[i])
+            {
+                const Vec2 r = points[i] - c;
+                a += r.x * r.x;
+                b += r.x * r.y;
+                d += r.y * r.y;
+                rx += r.x;
+                ry += r.y;
+            }
+        const double det = a * d - b * b;
+        if (std::fabs(det) < 1e-12)
+            break;
+        const double lx = (d * rx - b * ry) / det, ly = (a * ry - b * rx) / det;
+        bool changed = false;
+        for (size_t i = 0; i < n; i++)
+        {
+            const Vec2 r = points[i] - c;
+            w[i] = held[i] ? 0.0f : static_cast<float>(1.0 - r.x * lx - r.y * ly);
+            if (w[i] < 0.0f)
+            {
+                held[i] = 1;
+                w[i] = 0.0f;
+                changed = true;
+            }
+        }
+        if (!changed)
+            break;
+    }
+    float sumW = 0.0f, spread = 0.0f;
+    for (size_t i = 0; i < n; i++)
+    {
+        sumW += w[i];
+        spread += w[i] * (points[i] - c).lengthSq();
+    }
+    float scale = spread > 0.0f ? mass * drawn.inertia / spread : 0.0f;
+    const bool middle = scale * sumW < 0.99f * mass;
+    if (!middle)
+        scale = mass / sumW;
+    std::vector<int> ids;
+    for (size_t i = 0; i < n; i++)
+    {
+        const float mi = std::max(scale * w[i], 1e-3f * mass / static_cast<float>(n));
+        ids.push_back(world.addParticle(world.space.move(centre, chart(points[i])), m.radius, mi, fill.body, m.drag));
+        fill.particles.push_back(ids.back());
+        fill.rest.push_back(chart(points[i]));
+    }
+    std::vector<Vec2> all = points;
+    if (middle)
+    {
+        float carried = 0.0f;
+        for (size_t i = 0; i < n; i++)
+            carried += 1.0f / world.particles()[ids[i]].inverseMass;
+        const int mid = world.addParticle(world.space.move(centre, chart(c)), m.radius, mass - carried, fill.body, m.drag);
+        ParticleWorld::Particle &p = world.particles()[mid];
+        p.category = p.mask = 0; // meets nothing: only a mass
+        ids.push_back(mid);
+        fill.particles.push_back(mid);
+        fill.rest.push_back(chart(c));
+        all.push_back(c);
+    }
+    // Joined as a 2-tree (see the header): the corners' Delaunay triangle
+    // with the most area first, then, while particles are left, a particle
+    // joined to both ends of a join already made: by a Delaunay triangle of
+    // the corners where one has two joined corners and a third not yet in,
+    // else (the middle, last; a concave outline's corners Delaunay leaves
+    // out) by the roundest triangle it makes with any join (its least
+    // angle's sine the largest). The corners' triangles so cover a convex
+    // outline whole, which the skin binds to (the middle among them in the
+    // Delaunay left a square's fourth quarter to no triangle of the body,
+    // its skin there bound to the next one along and stretched 20 times
+    // the body's strain).
+    const std::vector<std::array<int, 3>> tris = delaunay(points);
+    auto area = [&](int a, int b, int c) { return 0.5f * std::fabs((all[b] - all[a]).x * (all[c] - all[a]).y - (all[c] - all[a]).x * (all[b] - all[a]).y); };
+    std::vector<std::array<int, 2>> joins;
+    std::vector<char> in(all.size(), 0);
+    auto triangle = [&](int a, int b, int c) {
+        // Counter-clockwise in the drawing's terms, as the fills' triangles.
+        const float turn = (all[b] - all[a]).x * (all[c] - all[a]).y - (all[c] - all[a]).x * (all[b] - all[a]).y;
+        fill.triangles.push_back(turn >= 0.0f ? std::array<int, 3>{ids[a], ids[b], ids[c]} : std::array<int, 3>{ids[a], ids[c], ids[b]});
+    };
+    auto join = [&](int a, int b) {
+        joins.push_back({std::min(a, b), std::max(a, b)});
+        world.addDistance(ids[a], ids[b], m.distanceCompliance);
+    };
+    auto joinedPair = [&](int a, int b) {
+        return std::find(joins.begin(), joins.end(), std::array<int, 2>{std::min(a, b), std::max(a, b)}) != joins.end();
+    };
+    if (!tris.empty())
+    {
+        size_t best = 0;
+        for (size_t k = 1; k < tris.size(); k++)
+            if (area(tris[k][0], tris[k][1], tris[k][2]) > area(tris[best][0], tris[best][1], tris[best][2]))
+                best = k;
+        const std::array<int, 3> t = tris[best];
+        join(t[0], t[1]);
+        join(t[1], t[2]);
+        join(t[2], t[0]);
+        in[t[0]] = in[t[1]] = in[t[2]] = 1;
+        triangle(t[0], t[1], t[2]);
+    }
+    for (size_t added = 3; added < all.size(); added++)
+    {
+        int p = -1, a = -1, b = -1;
+        for (const std::array<int, 3> &t : tris)
+            for (int e = 0; e < 3 && p < 0; e++)
+            {
+                const int u = t[e], v = t[(e + 1) % 3], w = t[(e + 2) % 3];
+                if (in[u] && in[v] && !in[w] && joinedPair(u, v))
+                    p = w, a = u, b = v;
+            }
+        if (p < 0)
+        {
+            float roundest = -1.0f;
+            for (size_t q = 0; q < all.size(); q++)
+                if (!in[q])
+                    for (const std::array<int, 2> &j : joins)
+                    {
+                        const Vec2 pq = all[q], pa = all[j[0]], pb = all[j[1]];
+                        const float twice = 2.0f * area(static_cast<int>(q), j[0], j[1]);
+                        const float la = (pa - pq).length(), lb = (pb - pq).length(), lab = (pb - pa).length();
+                        const float sine = std::min({twice / (la * lb), twice / (la * lab), twice / (lb * lab)});
+                        if (sine > roundest)
+                            roundest = sine, p = static_cast<int>(q), a = j[0], b = j[1];
+                    }
+        }
+        if (p < 0)
+            break;
+        join(p, a);
+        join(p, b);
+        in[p] = 1;
+        triangle(a, b, p);
+    }
+    size_t first = 0;
+    for (const std::vector<Vec2> &loop : outer)
+    {
+        for (size_t i = 0; i < loop.size(); i++)
+            world.addEdge(ids[first + i], ids[first + (i + 1) % loop.size()]);
+        first += loop.size();
+    }
+    return fill;
+}
+
+ParticleFill addParticleCircle(ParticleWorld &world, SpacePoint centre, float radius, float mass,
+                               const ParticleMaterial &m, int body)
+{
+    ParticleFill fill;
+    fill.body = body >= 0 ? body : world.addBody();
+    fill.particles.push_back(world.addParticle(centre, radius, mass, fill.body, m.drag));
+    fill.rest.push_back({0.0f, 0.0f});
+    return fill;
+}
+
+// ---------------------------------------------------------------------------
 // addParticleChain — see the header.
 // ---------------------------------------------------------------------------
 ParticleBody addParticleChain(ParticleWorld &world, SpacePoint start, Vec2 along, int count, float spacing,

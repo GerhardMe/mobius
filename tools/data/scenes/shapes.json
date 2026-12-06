@@ -1,0 +1,31 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "map": [1600, 800],
+  "duration": 8,
+  "moments": [0, 1.5, 3, 4.5, 6, 8],
+  "bodies": [
+    { "name": "triangle over hump", "shape": "triangle", "size": 60, "structure": "shape",
+      "place": [330, 400], "rotation": 3.1416, "speed": 30 },
+    { "name": "circle chasing", "shape": "circle", "size": 16, "structure": "shape",
+      "place": [330, 150], "rotation": 0.0, "speed": 60 },
+    { "name": "square at lattice", "shape": "square", "size": 30, "structure": "shape",
+      "place": [400, 150], "rotation": 0.0, "speed": 40 },
+    { "name": "lattice", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "place": [460, 150], "rotation": 0.0, "material": "rigid" },
+    { "name": "pusher", "shape": "square", "size": 20, "height": 40, "structure": "shape",
+      "place": [530, 250], "rotation": 0.0, "speed": 30 },
+    { "name": "stacked 1", "shape": "square", "size": 20, "structure": "shape", "place": [570, 250] },
+    { "name": "stacked 2", "shape": "square", "size": 20, "structure": "shape", "place": [590.5, 250] },
+    { "name": "stacked 3", "shape": "square", "size": 20, "structure": "shape", "place": [611, 250] },
+    { "name": "block", "shape": "square", "size": 20, "height": 60, "structure": "shape", "frozen": 1,
+      "place": [660, 250] },
+    { "name": "plank at pillar", "shape": "square", "size": 8, "height": 60, "structure": "shape",
+      "place": [400, 650], "rotation": 0.0, "speed": 40 },
+    { "name": "pillar", "shape": "square", "size": 8, "structure": "shape", "frozen": 1,
+      "place": [460, 662] },
+    { "name": "crate", "file": "crate.svg", "structure": "shape", "place": [330, 560], "rotation": 0.3 },
+    { "name": "at the crate", "shape": "lattice", "columns": 5, "rows": 5, "spacing": 4,
+      "place": [270, 562], "rotation": 0.0, "speed": 30, "material": "rigid" }
+  ]
+}

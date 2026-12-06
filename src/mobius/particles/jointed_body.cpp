@@ -46,6 +46,8 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
         world.particles()[out.rigid.particles[k]].category = JointedBody::RIGID;
         rigidRest.push_back(toFrame(out.rigid.rest[k], x, y));
     }
+    if (out.rigid.particles.empty())
+        return out; // nothing to hang limbs on or bind to: empty (see the header)
 
     // The limbs.
     for (int part = 0; part < static_cast<int>(shape.parts.size()); part++)
@@ -196,10 +198,13 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
         chain.hand = hand;
         chains.push_back(chain);
     }
-    for (const SvgShape::Outline &o : shape.outlines)
+    std::vector<size_t> loopOutline;
+    for (size_t k = 0; k < shape.outlines.size(); k++)
     {
+        const SvgShape::Outline &o = shape.outlines[k];
         if (!o.closed)
             continue;
+        loopOutline.push_back(k);
         int part = -1;
         for (size_t l = 0; l < out.limbs.size(); l++)
             if (out.limbs[l].part == o.part)
@@ -209,6 +214,13 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
         loopPiece.push_back(o.element);
     }
     out.skin = makeSkin(loops, loopPart, out.rigid, rigidRest, chains, spacing, loopPiece);
+    // Its map from the drawing's points per outline (open ones -1).
+    std::vector<std::vector<int>> outlinePoint;
+    for (const SvgShape::Outline &o : shape.outlines)
+        outlinePoint.push_back(std::vector<int>(o.points.size(), -1));
+    for (size_t l = 0; l < loopOutline.size() && l < out.skin.outlinePoint.size(); l++)
+        outlinePoint[loopOutline[l]] = out.skin.outlinePoint[l];
+    out.skin.outlinePoint = std::move(outlinePoint);
     for (Skin::Chain &chain : out.skin.chains)
     {
         float best = INFINITY;
@@ -242,7 +254,7 @@ void bendLimb(ParticleWorld &world, const JointedBody &body, int limb, const std
 // holdLimbTip — see the header.
 // ---------------------------------------------------------------------------
 int holdLimbTip(ParticleWorld &world, const JointedBody &body, int limb, SpacePoint target, float maxForce,
-                float hertz, float damping, int reaction, int spring)
+                float hertz, float damping, int reaction, int spring, Vec2 targetVelocity)
 {
     const JointedBody::Limb &l = body.limbs[limb];
     const float mass = l.segmentMass.back(), omega = 2.0f * static_cast<float>(M_PI) * hertz;
@@ -250,6 +262,7 @@ int holdLimbTip(ParticleWorld &world, const JointedBody &body, int limb, SpacePo
     s.particle = l.particles.back();
     s.reaction = reaction;
     s.target = target;
+    s.targetVelocity = targetVelocity;
     s.stiffness = mass * omega * omega;
     s.damping = 2.0f * damping * mass * omega;
     s.maxForce = maxForce;

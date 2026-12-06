@@ -27,7 +27,8 @@ constexpr float FRAME = 1.0f / 60.0f;
 
 // The world's particles drawn top down into the tile at column, framed
 // round them all (a little margin), each a dot coloured by its height
-// (low blue to high warm), the distances as lines.
+// (low blue to high warm), the distances as lines, the bodies' edges (their
+// solid sides) warm and the walls grey.
 void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const ParticleWorld &world,
                 const ParticleSpace &space)
 {
@@ -64,6 +65,32 @@ void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const Particl
             dot(static_cast<int>(q.x), static_cast<int>(q.y), 70, 110, 170);
         }
     });
+    auto line = [&](glm::vec3 a, glm::vec3 b, uint8_t r, uint8_t g, uint8_t bl) {
+        const Vec2 pa = toPixel(a), pb = toPixel(b);
+        const int n = static_cast<int>((pb - pa).length()) + 1;
+        if (n > 4 * TILE)
+            return;
+        for (int i = 0; i <= n; i++)
+        {
+            const Vec2 q = pa + (pb - pa) * (static_cast<float>(i) / n);
+            dot(static_cast<int>(q.x), static_cast<int>(q.y), r, g, bl);
+        }
+    };
+    // The walls (grey) and the bodies' edges (warm: solid sides).
+    if (const auto *surface = dynamic_cast<const SurfaceParticleSpace *>(&space))
+    {
+        const SurfaceWalls &walls = surface->wallList();
+        for (size_t t = 0; t + 1 < walls.start.size(); t++)
+            for (int w = walls.start[t]; w < walls.start[t + 1]; w++)
+            {
+                const MeshCell &c = surface->mesh()[t];
+                const Vec2 a = c.corner[1] * walls.walls[w].a.x + c.corner[2] * walls.walls[w].a.y;
+                const Vec2 b = c.corner[1] * walls.walls[w].b.x + c.corner[2] * walls.walls[w].b.y;
+                line(space.position({static_cast<int>(t), a}), space.position({static_cast<int>(t), b}), 150, 150, 150);
+            }
+    }
+    for (const ParticleWorld::Edge &e : world.edgeList())
+        line(space.position(points[e.a].at), space.position(points[e.b].at), 240, 170, 80);
     for (const ParticleWorld::Particle &p : points)
     {
         const glm::vec3 at = space.position(p.at);

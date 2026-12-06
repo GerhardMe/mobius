@@ -66,6 +66,17 @@ struct Skin
     // each as drawn, the later over the earlier (a head's eyes on it).
     std::vector<int> piece;
     int pieces = 1;
+    // Where the drawing's own points went: per loop given to makeSkin (a
+    // jointed body's: per outline of its drawing, SvgShape::outlines, the
+    // open ones too), per point of it, its point in drawing.points (and
+    // binds); -1 throughout a loop left out (open; fewer than three
+    // distinct points or no area, as triangulate leaves out; a part with
+    // nothing to bind to). A point on the one before it (within a
+    // millionth of the drawing's size) shares that one's. The points added
+    // splitting sides have no entry. The indices change with the spacing
+    // (the split points of one part and piece come before the next's): read
+    // them here, never keep them from another build.
+    std::vector<std::vector<int>> outlinePoint;
 
     // The body's triangles (world particle indices) and where their
     // corners are at rest, in the drawing's terms.
@@ -88,7 +99,12 @@ struct Skin
     static constexpr float FOLD_START = 0.5f, FOLD_EASE = 0.4f;
 
     // Where p (the drawing's terms) is bound: the body's triangle it lies
-    // in, else the nearest; or along chain `chain`.
+    // in, else the nearest; or along chain `chain`. A point of a game's own
+    // (an edge's end) bound so is bound as a skin point there is (makeSkin:
+    // a chain's part's points by bindToChain, the rest in triangles by the
+    // same choice as bindPoint: on a side or corner several share, the
+    // first in the body's order). A jointed body's: chain c its limb c
+    // (JointedBody::limbs).
     Bind bindPoint(Vec2 p) const;
     Bind bindToChain(int chain, Vec2 p) const;
 };
@@ -129,6 +145,34 @@ struct SkinPose
 void pose(const Skin &skin, const ParticleWorld &world, const ParticleSpace &space, SkinPose &out);
 SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector<ParticleWorld::Particle> &particles,
                      const ParticleSpace &space);
+
+// How the skin lies at a posed point against its drawing: where the
+// drawing's x axis points there (a unit vector in the chart of the posed
+// point: on a surface, its tangent plane), and its hand (-1 where the
+// drawing is mirrored in the chart: its y axis the x axis turned clockwise,
+// not anticlockwise). apply(v): a vector v of the drawing (an edge's
+// normal, a texture's axis) as it lies there, turned (and mirrored) with
+// the skin, not stretched. Unmirrored, axis is (cos, sin) of the skin's
+// turn there from rest.
+struct SkinTurn
+{
+    Vec2 axis = {1.0f, 0.0f};
+    float hand = 1.0f;
+    Vec2 apply(Vec2 v) const { return {axis.x * v.x - axis.y * v.y * hand, axis.y * v.x + axis.x * v.y * hand}; }
+};
+
+// posePoint, and the skin's turn there (SkinTurn). Bound to a chain: the
+// curve's tangent there against its rest tangent at the same place (u
+// along the same segment), as Displaced's computeGeometry turns a limb
+// point's normals; the fold guard, which moves a point across the curve,
+// does not turn it. Bound in a triangle: the turn of that triangle of the
+// body from rest (the rotation nearest the map taking its rest sides to
+// its sides now: its stretch and shear left out). Either way measured in
+// the chart the pose is laid in (the chain's segment's first particle's,
+// the triangle's particle weighed most), then carried along the walk into
+// the posed point's chart.
+SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector<ParticleWorld::Particle> &particles,
+                     const ParticleSpace &space, SkinTurn &turn);
 
 // ---------------------------------------------------------------------------
 // SkinSheet — skins to draw solid (BodyDrawer::Look::skins: docs/PLAN.md,

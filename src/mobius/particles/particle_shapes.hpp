@@ -19,12 +19,14 @@ namespace mobius
 // cracks do not run along rows); or fitted to its outline: points along the
 // outline (about a spacing apart: its corners exact, its sides straight)
 // and the triangular lattice's inside, joined by Delaunay (a simple shape's).
+// Or Shape: not filled, its corners and solid sides (addParticleShape).
 enum class Structure
 {
     Triangle,
     Square,
     Irregular,
-    Fitted
+    Fitted,
+    Shape // not filled: a shape body (addParticleShape)
 };
 
 // How a body's particles are made and held: each particle's radius, mass
@@ -81,6 +83,51 @@ struct ParticleFill : ParticleBody
 ParticleFill addParticleFill(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
                              float spacing, const ParticleMaterial &material, Vec2 x = {1.0f, 0.0f},
                              Vec2 y = {0.0f, 1.0f}, bool anyLoop = false, int body = -1);
+
+// A shape body (plan, step 10): a drawing's outline as a few particles at
+// its corners, its sides solid edges between them (ParticleWorld::addEdge),
+// held rigid by distances, never breaking (an atom). Each closed outline
+// that lies inside no other (an outer one; what lies inside, holes and
+// marks drawn on it, is the skin's, not the body's) simplified to within
+// `tolerance` (Douglas–Peucker: a circle's 64 corners a few), each corner a
+// particle of the material's radius, set in from the drawn corner by it
+// (each side moved in by the radius, the corner where two meet), so the
+// rounded sides lie on the drawing's; joined just rigid, no more (a
+// 2-tree: three in a triangle, then each particle to both ends of a join
+// already made, 2n − 3 distances; its triangles Delaunay's where they can
+// be): on a curved surface a shape with more joins than that has no
+// shape that keeps them all, and they fought (a triangle of side 60 with
+// its middle joined to all three corners came over the hump with 65% more
+// energy). Its mass (`mass`, the whole) is laid at the corners so the
+// body has the drawing's middle and turning inertia (its area's, by the
+// even-odd rule, holes taken out): the corners lie at the outside, so they
+// carry only a share and the rest is a particle at the middle that meets
+// nothing (a triangle's corners a quarter, a square's a third); no middle
+// where the corners carry it all (at least 99%). Its triangles the
+// triangulation's; rest as addParticleFill's (centre's chart, x, y the
+// drawing's axes there). A circle (one particle of the radius given and
+// the mass) is addParticleCircle: uniform, nothing about it turns to show.
+// The mass of a shape as a lattice of `spacing` with particles of
+// `particleMass` would weigh: shapeMass.
+ParticleFill addParticleShape(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
+                              float tolerance, float mass, const ParticleMaterial &material, Vec2 x = {1.0f, 0.0f},
+                              Vec2 y = {0.0f, 1.0f}, int body = -1);
+ParticleFill addParticleCircle(ParticleWorld &world, SpacePoint centre, float radius, float mass,
+                               const ParticleMaterial &material, int body = -1);
+// The area of the loops (even-odd), their middle and their turning inertia
+// about it per unit mass (the polar moment over the area): what a shape's
+// masses are fitted to.
+struct ShapeArea
+{
+    float area = 0.0f;
+    Vec2 middle = {0.0f, 0.0f};
+    float inertia = 0.0f;
+};
+ShapeArea shapeArea(const std::vector<std::vector<Vec2>> &loops);
+float shapeMass(float area, float spacing, float particleMass);
+// A closed loop simplified to within tolerance (Douglas–Peucker; at
+// least three corners kept).
+std::vector<Vec2> simplifyLoop(const std::vector<Vec2> &loop, float tolerance);
 
 // A chain of count particles spacing apart, from `start` along `along`:
 // distances between neighbours, and an ideal angle at each but its ends.

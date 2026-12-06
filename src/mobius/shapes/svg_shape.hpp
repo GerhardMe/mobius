@@ -24,6 +24,21 @@ namespace mobius
 // (data-spine="x,y x,y ...", root first: a soft part, a limb) and how the
 // limb behaves (data-limb-*: Limb); named points (an element with
 // data-anchor="name": its corners' middle, not an outline).
+//
+// How it is numbered (docs/DESIGN.md, "Jointed bodies: what is numbered"),
+// from the file alone, kept so from now on (load's rotation and scale move
+// the points, never the numbers): parts[0] is "no part", then each
+// data-part group numbered from 1 in document order, depth first; an
+// outline is its nearest enclosing group's (Outline::part). outlines in
+// document order, an element's subpaths in path order; Outline::element
+// counts the shape elements (path, rect, circle, ellipse, polygon,
+// polyline, line; not anchors) in document order, one that gives no
+// outline still counted.
+// An outline's points are the file's, in its order, turned and scaled: a
+// point within 1e-4 of the one before dropped, a closed outline's last
+// dropped where it is on its first, never resampled (a circle or ellipse
+// 64, a rect 4). anchors in document order (an anchor element with no
+// points left out); names are not checked to be unique: anchor(name).
 // ---------------------------------------------------------------------------
 struct SvgShape
 {
@@ -77,6 +92,10 @@ struct SvgShape
     std::vector<std::vector<Vec2>> loops() const;
     // Whether any part has a spine (a jointed body: JointedBody).
     bool jointed() const;
+    // The first anchor of that name (its index in anchors, and in a jointed
+    // body's: JointedBody::anchors); -1 where there is none. Names are not
+    // checked to be unique.
+    int anchor(const std::string &name) const;
 };
 
 } // namespace mobius

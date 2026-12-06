@@ -69,6 +69,8 @@ bool Scene::loadText(const std::string &text, const std::string &path, const std
         spec.centred = json::getFloat(b, "centred", 0.0f) > 0.5f;
         spec.frozen = json::getFloat(b, "frozen", 0.0f) > 0.5f;
         spec.scale = json::getFloat(b, "scale", 1.0f);
+        spec.tolerance = json::getFloat(b, "tolerance", spec.tolerance);
+        spec.mass = json::getFloat(b, "mass", 0.0f);
         const std::string stiff = json::getString(b, "material", "rigid");
         if (stiff == "brittle") // rigid and brittle, as before strengths
         {
@@ -146,6 +148,19 @@ bool Scene::loadText(const std::string &text, const std::string &path, const std
             return false;
         inputs.push_back(objectsDir + "/" + file);
     }
+    // Frozen shape bodies: laid as the objects are, their drawings.
+    laidBodies.clear();
+    for (size_t k = 0; k < bodies.size();)
+        if (bodies[k].frozen && bodies[k].shapeBody())
+        {
+            laid.add(bodies[k].drawing(), bodies[k].file.empty() ? bodies[k].shape : bodies[k].file, bodies[k].place3);
+            if (!bodies[k].file.empty())
+                inputs.push_back(objectsDir + "/" + bodies[k].file);
+            laidBodies.push_back(bodies[k]);
+            bodies.erase(bodies.begin() + static_cast<long>(k));
+        }
+        else
+            k++;
     if (!laid.objects.empty())
         laid.lay(surface, walls, laidCachePath(path), layingHash(text, inputs));
     loadedWalls.assign(surface.triangles.size(), {});
@@ -343,7 +358,9 @@ std::string Scene::save(const ParticleWorld &world, const Made &made, int &broke
         add("\"spacing\": %.9g,\n      \"at\": [%.9g, %.9g, %.9g], \"towards\": [%.9g, %.9g, %.9g], "
             "\"rotation\": %.9g,\n",
             spec.spacing, at.x, at.y, at.z, towards.x, towards.y, towards.z, spec.rotation);
-        const char *structures[] = {"triangle", "square", "irregular", "fitted"};
+        if (spec.shapeBody())
+            add("\"tolerance\": %.9g, \"mass\": %.9g, ", spec.tolerance, spec.mass);
+        const char *structures[] = {"triangle", "square", "irregular", "fitted", "shape"};
         add("      \"distanceCompliance\": %.9g, \"angleCompliance\": %.9g, \"breakStretch\": %.9g, "
             "\"breakBend\": %.9g, \"breakEnergy\": %.9g, \"structure\": \"%s\", \"particleMass\": %.9g, "
             "\"particleRadius\": %.9g, \"drag\": %.9g }",
@@ -352,6 +369,8 @@ std::string Scene::save(const ParticleWorld &world, const Made &made, int &broke
     };
     for (const Frozen &f : frozen)
         body(*f.spec, true);
+    for (const BodySpec &spec : laidBodies)
+        body(spec, true);
     for (size_t k = 0; k < made.bodies.size(); k++)
     {
         const ParticleBody &b = made.bodies[k];
@@ -483,6 +502,18 @@ ParticleBody Scene::add(ParticleWorld &world, const BodySpec &spec, std::shared_
         for (std::vector<Vec2> &loop : loops)
             for (Vec2 &p : loop)
                 p = unturned(p);
+        if (spec.shapeBody())
+        {
+            // A shape body (see the header): never breaking.
+            const SpacePoint from = {tri, surface.chartPoint(spec.place3)};
+            const float mass =
+                spec.mass > 0.0f ? spec.mass : shapeMass(shapeArea(loops).area, spec.spacing, spec.material.mass);
+            body = spec.outlined() && spec.shape == "circle" && spec.height <= 0.0f
+                       ? addParticleCircle(world, from, 0.5f * spec.size, mass, spec.material)
+                       : addParticleShape(world, from, loops, spec.tolerance, mass, spec.material, alongX, alongY);
+            setParticleBodyVelocity(world, body, at, along * spec.speed);
+            return body;
+        }
         body = addParticleFill(world, {tri, surface.chartPoint(spec.place3)}, loops, spec.spacing, spec.material,
                                alongX, alongY);
     }
@@ -559,6 +590,8 @@ bool Scene::structure(const std::string &name, ParticleMaterial &out)
         out.structure = Structure::Square;
     else if (name == "irregular")
         out.structure = Structure::Irregular;
+    else if (name == "shape")
+        out.structure = Structure::Shape;
     else
         return false;
     return true;
@@ -660,6 +693,22 @@ void Scene::fileWalls()
         for (const auto &[t, wall] : f.walls)
             byTriangle[t].push_back(wall);
     walls.set(byTriangle);
+}
+
+SvgShape Scene::BodySpec::drawing() const
+{
+    if (!outlined())
+        return svg;
+    SvgShape out;
+    out.parts.push_back({});
+    for (const std::vector<Vec2> &loop : outlines())
+    {
+        SvgShape::Outline o;
+        o.points = loop;
+        o.closed = true;
+        out.outlines.push_back(o);
+    }
+    return out;
 }
 
 std::vector<std::vector<Vec2>> Scene::BodySpec::outlines() const

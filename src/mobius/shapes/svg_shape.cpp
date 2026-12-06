@@ -264,6 +264,12 @@ bool SvgShape::load(const std::string &path, float rotation, float scale)
                 }
                 continue;
             }
+            // Counted only where it is a shape (one that gives no outline,
+            // a curve, a rect of no width, still counted): a title, a style
+            // or a text an editor adds numbers nothing.
+            if (tag != "path" && tag != "rect" && tag != "circle" && tag != "ellipse" && tag != "polygon" &&
+                tag != "polyline" && tag != "line")
+                continue;
             const int element = elements++;
             for (Outline &o : elementOutlines(child, tag))
             {
@@ -300,6 +306,14 @@ bool SvgShape::jointed() const
         if (p.spine.size() >= 2)
             return true;
     return false;
+}
+
+int SvgShape::anchor(const std::string &name) const
+{
+    for (size_t k = 0; k < anchors.size(); k++)
+        if (anchors[k].name == name)
+            return static_cast<int>(k);
+    return -1;
 }
 
 std::vector<std::vector<Vec2>> SvgShape::loops() const

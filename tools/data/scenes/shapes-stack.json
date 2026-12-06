@@ -1,0 +1,20 @@
+{
+  "surface": "plane.obj",
+  "scale": 800.0,
+  "map": [800, 800],
+  "duration": 6,
+  "moments": [0, 1, 2, 3, 4.5, 6],
+  "bodies": [
+    { "name": "wall", "shape": "square", "size": 10, "height": 120, "structure": "shape", "frozen": 1,
+      "place": [475, 410] },
+    { "name": "square 1", "shape": "square", "size": 20, "structure": "shape", "place": [459.5, 400] },
+    { "name": "square 2", "shape": "square", "size": 20, "structure": "shape", "place": [439, 400] },
+    { "name": "square 3", "shape": "square", "size": 20, "structure": "shape", "place": [418.5, 400] },
+    { "name": "square 4", "shape": "square", "size": 20, "structure": "shape", "place": [459.5, 420.5] },
+    { "name": "square 5", "shape": "square", "size": 20, "structure": "shape", "place": [439, 420.5] },
+    { "name": "triangle", "shape": "triangle", "size": 40, "structure": "shape",
+      "place": [350, 408], "rotation": 0.0, "speed": 40 },
+    { "name": "circle", "shape": "circle", "size": 12, "structure": "shape",
+      "place": [330, 450], "rotation": -0.3, "speed": 50 }
+  ]
+}

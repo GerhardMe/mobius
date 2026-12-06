@@ -90,8 +90,10 @@ public:
     virtual void readNow(GpuBuffer b, void *out, size_t bytes) = 0;
 
     // The GPU's own time for a run of dispatches, where it can say (OpenGL's
-    // timer queries): started with begin when timing, and the runs done
-    // since read (milliseconds added up, how many).
+    // timer queries, WebGPU's timestamps): started with begin when timing
+    // (GpuPhysics::step's run alone: the patches', the snapshots' and the
+    // drawing's are not steps), and the runs done since read (milliseconds
+    // added up, how many).
     virtual void collectTimes(double &ms, long &runs) = 0;
     // The bodies' triangles written into BODY_VERTICES (GpuPhysics::
     // drawBodies: the draw program's four passes, the look as its
@@ -108,7 +110,7 @@ public:
     double *profileMs = nullptr;
     long *profileCount = nullptr;
     bool profile = false;
-    bool timing = true;
+    bool timing = false;
 };
 
 } // namespace mobius

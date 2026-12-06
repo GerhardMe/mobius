@@ -68,7 +68,8 @@ namespace mobius
 // at all is filtered as Box2D filters shapes: each particle has a category
 // (bits) and a mask of the categories it meets; two meet if each one's
 // mask holds the other's category, and a particle meets the walls if its
-// mask holds WALLS.
+// mask holds WALLS. A body's edges (addEdge: a side solid along its
+// length) meet the particles of other bodies and the walls' corners.
 // ---------------------------------------------------------------------------
 class ParticleWorld
 {
@@ -148,6 +149,25 @@ public:
     // was made (its shape) whatever its rest says (0: none; a hard stop).
     int addAngle(int i, int j, int k, float compliance, float damping = 0.0f, float limit = 0.0f);
     int addPin(int a, SpacePoint target, float compliance);
+    // An edge: a side of a body made solid along its length, between two of
+    // its particles (a capsule: as thick as each end's radius at that end,
+    // and between them in step), so a long side needs no particles along
+    // it (a shape's corners, plan step 10). What holds its ends apart is
+    // the body's joins, as ever; the edge only meets things: a particle of
+    // another body against it (pushed apart from its nearest point, the
+    // push shared between the particle and the edge's two ends by where
+    // along the edge it falls, so the body turns as it should), and the
+    // walls' corners (a pillar between its ends). Measured in the chart of
+    // what it is tested against (a particle's: its ends as the space sees
+    // them from there; a corner's: an end's), a straight segment there.
+    // Its index. A world with edges steps on the CPU (the GPU's physics
+    // has none yet: plan, 10d).
+    struct Edge
+    {
+        int a, b;
+    };
+    int addEdge(int a, int b);
+    const std::vector<Edge> &edgeList() const { return edges; }
     // Removes a body: its constraints and the springs on it gone, its
     // particles held still, meeting nothing and marked gone (they keep
     // their places in particles(): indices stay as they are; not drawn).
@@ -481,6 +501,20 @@ public:
     // 150 units/s stretches 0.1% at worst (18% at 8).
     int substeps = 32;
     static constexpr float MAX_FRAME = 0.1f; // longer frames are cut short
+    // The fastest a correction may make a particle (units/s; one already
+    // faster is not sped up further by one). Each correction is taken as
+    // speed (Δ / substep time), so a join corrected by units at once, not
+    // the hundredths a substep's motion makes (a body laid on itself: a
+    // creature placed past the open edge, its particles stopped there at
+    // one point), gave thousands of units/s, which fed the next substep's
+    // errors: Displaced saw 1.6 million. Nothing in the scenes comes near
+    // (the fastest a correction leaves a particle: 297 in bench/big.json,
+    // under 90 in the others).
+    static constexpr float CORRECTION_SPEED = 500.0f;
+    // The most the margin (see gatherNearby) may be, in the widest
+    // particle's radii: one particle flung fast made the grid's cubes as
+    // wide as the world, and every particle a candidate against every other.
+    static constexpr float MARGIN_RADII = 16.0f;
 
 private:
     // A wall a particle touched this substep: its normal (from the wall to
@@ -506,6 +540,21 @@ private:
     std::vector<Nearby> nearby;
     std::vector<std::pair<int, int>> pairs;
     float margin = 0.0f; // how far the walls and pairs reach beyond touching
+    // Found with them, for the edges: the particles that may touch each
+    // edge within the step (edge, particle; in edge order, then particle),
+    // and per edge the walls' corners near it, per end (in that end's
+    // chart, and that chart's cell: asked again should it cross into
+    // another; reach: how far from the end they were asked for).
+    std::vector<std::pair<int, int>> edgePairs;
+    struct EdgeCorners
+    {
+        int cell[2] = {-1, -1};
+        float reach = 0.0f;
+        std::vector<Vec2> corners[2];
+    };
+    std::vector<EdgeCorners> edgeCorners;
+    std::vector<NearWall> wallScratch;
+    std::vector<Edge> edges;
 
     // Whether two particles meet (filters, and their bodies' self contact);
     // joined pairs never do.
@@ -522,8 +571,8 @@ private:
     // step; pulled if there is none).
     void read() const;
     mutable bool looked = false;
-    // Whether the GPU can step the world: no obstacles, springs only of
-    // the grab's kind (see Gpu::setSprings).
+    // Whether the GPU can step the world: no obstacles, no edges (plan,
+    // 10d), springs only of the grab's kind (see Gpu::setSprings).
     bool gpuCanStep() const;
     void stepOnGpu(float h, int steps);
     // The constraints by island (indices in order, the largest island
@@ -620,8 +669,14 @@ private:
     // (collideParticles), a wall's bounce (bounce).
     void place(Particle &p, Vec2 v) const;
     // Moves particle p by v (its chart), a correction: its velocity changed
-    // by v over the substep's time, and carried along.
+    // by v over the substep's time (to at most CORRECTION_SPEED, or its
+    // speed before if that was more), and carried along.
     void shift(Particle &p, Vec2 v) const;
+    // The way two particles (i < j) that lie at one point are pushed apart,
+    // in i's chart (a unit vector): the way between their spots on a
+    // sunflower (spot k at √k, turned k golden angles), so a stack opens
+    // out round its point, the same way every run.
+    static Vec2 apartWay(int i, int j);
     // v, a vector in from's chart, as seen in to's (the turn between the
     // two charts, from the way each sees the other); v itself in one cell.
     Vec2 turnInto(const Particle &from, const Particle &to, Vec2 v) const;
@@ -635,6 +690,16 @@ private:
     void gatherNearby(float h);
     void collideWalls(int index);
     void collideParticles();
+    // The edges' contacts (see Edge): the step's particles against them,
+    // then each against the walls' corners near it.
+    void collideEdges();
+    void collideEdgeCorners(int edge);
+    // The walls' corners within reach of p (in its chart), into out (the
+    // ends of the walls wallsNear gives that lie within reach).
+    void cornersNear(SpacePoint p, float reach, std::vector<Vec2> &out);
+    // Whether particle k meets edge e (of another body; the filters as
+    // meet's, against the edge's first end).
+    bool meetsEdge(int k, const Edge &e) const;
     // Particles pushed off the obstacles, as they are `ahead` seconds
     // before the end of the step.
     void collideObstacles(float ahead);
@@ -647,6 +712,8 @@ private:
                   "Particle: 4-byte numbers, as the GPU reads them");
     static_assert(sizeof(Constraint) == 116 && alignof(Constraint) == 4 && std::is_trivially_copyable_v<Constraint>,
                   "Constraint: 4-byte numbers, as the GPU reads them");
+    static_assert(sizeof(Edge) == 8 && alignof(Edge) == 4 && std::is_trivially_copyable_v<Edge>,
+                  "Edge: 4-byte numbers, as the GPU will read them");
 };
 
 } // namespace mobius
