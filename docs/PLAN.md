@@ -276,14 +276,22 @@ moved; the last sent skin words and offset are kept in the SkinSheet
 them does not re-send the skin. The Look's `skins` became `SkinSheet *`
 (it is written to). No shader changed.
 
-Checked: `nix develop -c make` (no new warnings; the four in
-`gpu_physics.cpp` pre-exist at HEAD); `tools/compare.sh` and
-`tools/compare.sh HEAD --gpu`: all eight scenes `same`, exit 0 each.
-The demo (`mobius-demo`, `make MOBIUS=../mobius`, `tools/shot.sh` with
-`SOLID=1`; the break scene needs `PHYSICS=cpu` to be pixel-stable, so
-both pictures use it): the creatures scene (0 s) and the break scene
-(2 s, after its first breaks) are byte-identical before and after
-(`cmp`); nothing committed in the demo.
+Checked: `nix develop -c make` (no new warnings; the three in
+`gpu_physics.cpp` pre-exist at HEAD); `tools/compare.sh 82c8fbd` and
+`tools/compare.sh 82c8fbd --gpu` (base 82c8fbd, the commit before
+this one): all eight scenes `same`, exit 0 each. The demo pictures
+(base 82c8fbd vs this tree, GPU physics, `SOLID=1`): the creatures
+scene (0 s) byte-identical (`cmp`).
+
+**S1, stopped (2026-12-07).** Not pushed to `master`: the step's check
+could not be completed as written. The break scene (2 s, after its
+first breaks at t 1.5) is not pixel-stable with the GPU physics:
+two shots of the same build differ by ~10-100 of its ~400000 pixels,
+and base vs this tree differ by a similar ~100 (0.02%), so the
+required pixel-for-pixel comparison cannot be done. `PHYSICS=cpu`
+gives a stable break picture but does not exercise the changed code
+path (`GpuPhysics::drawBodies`), so it proves nothing about the
+change.
 
 Left open: a break that leaves the skin words unchanged is not a
 trigger (the tear is read at draw time from the particles' distances
