@@ -746,20 +746,39 @@ bool GpuPhysics::drawBodies(const Look &look, unsigned &buffer, int &vertices)
     // its corners, its triangles, its shapes, its chains), as words.
     const int filledCount = static_cast<int>(look.filled.size() / 3);
     const size_t skinned = look.skins ? look.skins->shapes.size() : 0;
-    std::vector<int32_t> words(look.filled.begin(), look.filled.begin() + 3 * filledCount);
+    std::vector<int32_t> filledWords(look.filled.begin(), look.filled.begin() + 3 * filledCount);
+    std::vector<int32_t> skinWords;
+    SkinSheet *sheet = nullptr;
     if (skinned > 0)
     {
-        const SkinSheet &sheet = *look.skins;
-        const int32_t *corners = reinterpret_cast<const int32_t *>(sheet.corners.data());
-        const int32_t *triangles = reinterpret_cast<const int32_t *>(sheet.triangles.data());
-        words.insert(words.end(), corners, corners + 6 * sheet.corners.size());
-        words.insert(words.end(), triangles, triangles + 6 * sheet.triangles.size());
-        words.insert(words.end(), sheet.shapes.begin(), sheet.shapes.end());
-        words.insert(words.end(), sheet.chains.begin(), sheet.chains.end());
+        sheet = look.skins;
+        const int32_t *corners = reinterpret_cast<const int32_t *>(sheet->corners.data());
+        const int32_t *triangles = reinterpret_cast<const int32_t *>(sheet->triangles.data());
+        skinWords.insert(skinWords.end(), corners, corners + 6 * sheet->corners.size());
+        skinWords.insert(skinWords.end(), triangles, triangles + 6 * sheet->triangles.size());
+        skinWords.insert(skinWords.end(), sheet->shapes.begin(), sheet->shapes.end());
+        skinWords.insert(skinWords.end(), sheet->chains.begin(), sheet->chains.end());
     }
-    if (words.empty())
-        words.push_back(-1);
-    fill(FILLED, words.data(), words.size() * sizeof(int32_t));
+    if (filledWords.empty() && skinWords.empty())
+        filledWords.push_back(-1);
+    // The buffer must hold the filled words then the skin words: grow
+    // it to fit before the parts are written.
+    reserve(FILLED, (filledWords.size() + skinWords.size()) * sizeof(int32_t));
+    // The filled part (the selected bodies' triangles) from the start.
+    fill(FILLED, filledWords.data(), filledWords.size() * sizeof(int32_t));
+    // The skin part: its words sit after the filled ones, sent only
+    // when they change (the words, or the offset: the selected
+    // bodies' count moves it).
+    if (sheet && !skinWords.empty())
+    {
+        if (sheet->sentBase != static_cast<int>(filledWords.size()) || skinWords != sheet->sent)
+        {
+            device->write(FILLED, filledWords.size() * sizeof(int32_t), skinWords.data(),
+                           skinWords.size() * sizeof(int32_t));
+            sheet->sent = std::move(skinWords);
+            sheet->sentBase = static_cast<int>(filledWords.size());
+        }
+    }
     const size_t count = 12 * static_cast<size_t>(distanceCount) + 3 * static_cast<size_t>(filledCount) +
                          3 * static_cast<size_t>(2 * look.dotCorners + look.coreCorners) * particleCount +
                          static_cast<size_t>(solidVertices(look, particleCount));

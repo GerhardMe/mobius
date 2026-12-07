@@ -263,6 +263,32 @@ Small and on their own, done between 12's steps:
   the creatures scene and the break scene, before and after, the same
   pixel for pixel, the break scene shot after its first breaks. Nothing
   is committed in the demo.
+
+**S1, done (2026-12-07).** The skin part of the FILLED buffer (the
+SkinSheet's words: its corners, its triangles, its shapes, its chains,
+after the selected bodies' triangles' words) is sent only when it
+changes: `GpuPhysics::drawBodies` writes the filled part from the
+start as it did, then writes the skin part at its offset (the filled
+words' count, so 3*filledCount words in) with `GpuDevice::write`
+only when the skin words differ from the last sent or the offset
+moved; the last sent skin words and offset are kept in the SkinSheet
+(`sent`, `sentBase`), which the host reuses, so a look that keeps
+them does not re-send the skin. The Look's `skins` became `SkinSheet *`
+(it is written to). No shader changed.
+
+Checked: `nix develop -c make` (no new warnings; the four in
+`gpu_physics.cpp` pre-exist at HEAD); `tools/compare.sh` and
+`tools/compare.sh HEAD --gpu`: all eight scenes `same`, exit 0 each.
+The demo (`mobius-demo`, `make MOBIUS=../mobius`, `tools/shot.sh` with
+`SOLID=1`; the break scene needs `PHYSICS=cpu` to be pixel-stable, so
+both pictures use it): the creatures scene (0 s) and the break scene
+(2 s, after its first breaks) are byte-identical before and after
+(`cmp`); nothing committed in the demo.
+
+Left open: a break that leaves the skin words unchanged is not a
+trigger (the tear is read at draw time from the particles' distances
+by the shaders).
+
 - **S2. Reads on WebGPU lag two or three frames** (the step before's copy,
   back late): a held body's pull drawn from where it was; find why a
   mapping takes that long, and shorten it. Report the cause before
