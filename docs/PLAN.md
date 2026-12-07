@@ -193,6 +193,15 @@ run with no flags reached only t 0.0 in 50 minutes), so the run needs
 hours. The GPU (WebGPU) and the CPU part are far (the lattice breaks on
 WebGPU) — a bug for Opus, not to be fixed overnight.
 
+**G1, stopped (2026-12-07).** Not pushed to `master`: the step's check
+could not be completed. The scene reaches JOINS_BIG on `--gpu` (29
+colours, 3142 batches in 6 phases (868 big); a temporary print, removed
+before committing, said `JOINS_BIG: 868 big batches`) and runs there and
+in the browser, but the CPU's timeline is not feasible (a CPU frame at
+120000 particles is far too slow) and the WebGPU runs part far from
+`--gpu` (broken 213968 by t 0.5; 649 batches in 4 phases (0 big)).
+The GPU and the CPU part far: a bug for Opus, not fixed overnight.
+
 ## Shapes as rigid bodies: a pose, the drawing walked from it (12) — planned (2026-12-06)
 
 Why (seen in the demo's `shapes` scene, with the user): today's shapes
