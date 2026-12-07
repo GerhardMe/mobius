@@ -164,6 +164,35 @@ from a drawing, a circle; and jointed bodies made of them.
   far, stop and write it down here: that is a bug for Opus, not to be
   fixed overnight.
 
+**G1, done (2026-12-07).** `tools/data/scenes/joins-big.json`: one
+lattice body, columns 600, rows 200 (spacing 4, rigid, speed 0), 120000
+particles on hump.obj, duration 10. The batch is over the shared-memory
+limit (a batch of more than MOST_SHARED = 256 particles is left to
+JOINS_BIG): the `--gpu` output line `... 29 colours, 3142 batches in 6
+phases (868 big)`; a temporary print (removed before committing) in
+`src/mobius/gpu/gpu_physics.cpp` before the JOINS_BIG dispatch printed
+`JOINS_BIG: 868 big batches`.
+
+Checked: `nix develop -c make`: builds. `./mobius-check
+tools/data/scenes/joins-big.json out.png --gpu`: 1 body, 120000
+particles; the GPU line above (its ms figure is an artefact at this
+size: 27750228239.649 ms; a small scene prints a per-step figure); the
+timeline (the middle stays 332.0 50.2 400.0, speed 0.0, nothing
+broken); `Saved`. `make
+wasm`, then `tools/web-check.sh "tools/data/scenes/joins-big.json
+out.png --webgpu"` (TIMEOUT=1800): exit 0 (the png save fails at the
+end, as for every web check). The WebGPU runs (native `--webgpu` and
+the browser) part from the `--gpu` one: the lattice breaks (by t 0.5,
+broken 213968, middle 349.4 50.5 403.5, speed 261.0, pieces 33569; by
+t 10, middle 354.3 50.2 399.4, speed 220.6, pieces 35942) and their
+GPU line says `649 batches in 4 phases (0 big)`.
+
+Left open: the CPU's timeline for this scene: a 10 s run is not
+feasible (a frame takes well over a minute at 120000 particles: the CPU
+run with no flags reached only t 0.0 in 50 minutes), so the run needs
+hours. The GPU (WebGPU) and the CPU part are far (the lattice breaks on
+WebGPU) — a bug for Opus, not to be fixed overnight.
+
 ## Shapes as rigid bodies: a pose, the drawing walked from it (12) — planned (2026-12-06)
 
 Why (seen in the demo's `shapes` scene, with the user): today's shapes

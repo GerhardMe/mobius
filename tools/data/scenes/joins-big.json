@@ -1,0 +1,10 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "duration": 10,
+  "moments": [0, 2, 4, 6, 8, 10],
+  "bodies": [
+    { "name": "big lattice", "shape": "lattice", "columns": 600, "rows": 200, "spacing": 4,
+      "at": [300, 64.918325, 400], "towards": [1.0, 0.0, 0.0], "speed": 0, "material": "rigid" }
+  ]
+}
