@@ -31,11 +31,12 @@ the agent writes its plan here, then stops.
 
 | Step | Who | Ask first | Needs first |
 | --- | --- | --- | --- |
-| T2. Numbers that pass or fail 12 | Opus | yes: the user approves the numbers | — |
-| 12a. The pose on the CPU | Opus | yes | T2 |
-| 12c. Contacts with particles and walls | Opus | yes | 12a |
-| 12d. Shapes meeting shapes | Opus | yes | 12c |
-| 12b. Drawn on the surface | Simple, Opus reviews | no | 12a (by order, after 12d) |
+| ~~T2. Numbers that pass or fail 12~~ (measured: below) | Opus | — | — |
+| ~~12a. The pose on the CPU~~ (done) | Opus | — | — |
+| 12c. Contacts with particles and walls (in; its checks left) | Opus | no | — |
+| 12d. Shapes meeting shapes (in; its checks left) | Opus | no | — |
+| 12b. Drawn on the surface | Simple, Opus reviews | no | — |
+| 12e. Cone points: corners hopping over the mesh's vertices | Opus | yes | — |
 
 Done lately: `tools/compare.sh` (2026-12-06); the GPU taken out
 (2026-12-08, below).
@@ -62,8 +63,13 @@ frame to frame, its kinetic energy).
 - So corners held by distances are exact on flat ground and rough on a
   curve whatever the measure does: the mesh's measure of a long way is not
   consistent from place to place, and the solver chasing it gains energy.
-  The user leans to the pose (12) and no middle particle. Next here: the
-  numbers above written as 12a's pass lines, the pose to beat them.
+  The user chose the pose (12), the corner-particle shapes scrapped.
+- The pose (2026-12-08), the same runs: flat ground exact (corners'
+  distances to 0.000%, energy 0.000%); over the hump a square of 30 keeps
+  its energy to +0.06% (triangle and square alike), its corners bending
+  with the surface up to 5.5% at the crest and back to 0.1% after; its
+  corners hop by up to 0.43 units as their walks sweep over the mesh's
+  vertices (12e), worst change a frame 3.6% of a side, there only.
 
 **Next after 12, saved by the user:** a body dragged from anywhere on it,
 not only at its particles (a shape held at a point inside its face, the
@@ -95,10 +101,9 @@ from a drawing, a circle; and jointed bodies made of them.
   laid as walls (the scenery), moving ones bodies; one drawing either way.
 - A circle is uniform: nothing about it turns to show; it does not roll.
 - The creature's head: one shape, its eyes pieces of its drawing on it.
-- What is there now (10a, 10b): edges (`addEdge`: a capsule between two
-  particles, met by particles and walls' corners) and shape bodies of corner particles held by
-  distances (`addParticleShape`, `"structure": "shape"` in a scene). 12a
-  replaces the latter, and takes `addEdge` out with it.
+- What is there now (12, 2026-12-08): shapes as a pose
+  (`ParticleWorld::Shape`, `addShapeBody`, `"structure": "shape"` in a
+  scene); the corner-particle shapes and `addEdge` are gone.
 
 ## Off the GPU: the physics on the CPU only — done (2026-12-08, with the user)
 
@@ -185,6 +190,19 @@ Contacts come before the real drawing: they are where the pose could
 prove wrong, so they are proved on the CPU first; until 12b a plain
 picture of the placed points is enough.
 
+Done 2026-12-08 at once, the user's call (the corner-particle shapes
+scrapped): the pose, its contacts with walls, walls' corners, particles and
+other shapes (DESIGN.md, Shapes). Checked: the measurements under T2;
+`tools/compare.sh` every scene but the two shape scenes the same;
+shapes.json (a triangle over the hump at 29.8 of 30 units/s, a plank
+spun off a pillar, a crate struck by a lattice) and shapes-stack.json (a
+triangle into a pile of squares against a frozen wall: pushed, one
+knocked loose, nothing through anything) by their timelines and
+pictures. Left of 12c and 12d's checks: momentum and turn through a hit
+measured, the throat, the open edge, a square dropped onto a triangle's
+side, two planks crossed at speed. Not drawn by `meshBodies` yet (12b),
+nor grabbed (after 12).
+
 - **12a. The pose on the CPU, alone.** A shape body as a pose (no
   particles' joins); its points placed by walks; moved and turned, no
   contacts yet. Its corners' distances against the drawn ones measured
@@ -207,6 +225,12 @@ picture of the placed points is enough.
   by the pose (`meshBodies`, as the skins are now). Checked:
   close up over the hump, nothing through the surface; far, filled and
   outlined as now.
+- **12e. Cone points.** A corner's walk sweeping over a mesh vertex lands
+  apart from one on the other side (the mesh's curvature sits at its
+  vertices): up to 0.43 units on a square of 30 at the hump's crest. Ways:
+  a finer mesh (the hops shrink with the angle each vertex holds), or a
+  walk that turns smoothly through curvature spread over the triangles
+  round a vertex. Report and propose before changing the walk.
 
 ## Parked
 

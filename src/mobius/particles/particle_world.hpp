@@ -67,8 +67,27 @@ namespace mobius
 // at all is filtered as Box2D filters shapes: each particle has a category
 // (bits) and a mask of the categories it meets; two meet if each one's
 // mask holds the other's category, and a particle meets the walls if its
-// mask holds WALLS. A body's edges (addEdge: a side solid along its
-// length) meet the particles of other bodies and the walls' corners.
+// mask holds WALLS.
+//
+// Shapes (addShape): rigid bodies that are not particles (docs/PLAN.md, 12):
+// a pose (a middle on the surface and the way its drawing's x axis lies
+// there), a velocity and a spin, the drawing's mass and turning inertia,
+// and its outline's corners as offsets from the middle in its own frame.
+// Each corner is placed by walking the surface from the middle along its
+// offset, turned as the pose is (placeShapePoint), so on flat ground a
+// shape is exactly rigid and on a curve it lies along the surface as it
+// goes, nothing holding its corners to each other (corners held by
+// distances fought the curve: their measure on the mesh drifted and
+// jumped, and they gained energy). The middle moves as a particle does,
+// the axis carried with it, so a shape slid round a hump comes back turned
+// by the curvature it went round. Its outline (round corners of `radius`
+// and the straight sides between them) meets the walls, the walls'
+// corners, particles and other shapes; a push at a point of it moves and
+// turns the whole by where it lands (XPBD for rigid bodies, Müller et al.
+// 2020: its weight there 1/M + (r × n)² / I, r the point's offset from the
+// middle in the middle's chart), as contacts push particles: the push
+// moves it, the speed still closing is taken off, and against the walls
+// the slide is slowed by friction and the bounce set by restitution.
 // ---------------------------------------------------------------------------
 class ParticleWorld
 {
@@ -149,27 +168,54 @@ public:
     // was made (its shape) whatever its rest says (0: none; a hard stop).
     int addAngle(int i, int j, int k, float compliance, float damping = 0.0f, float limit = 0.0f);
     int addPin(int a, SpacePoint target, float compliance);
-    // An edge: a side of a body made solid along its length, between two of
-    // its particles (a capsule: as thick as each end's radius at that end,
-    // and between them in step), so a long side needs no particles along
-    // it (a shape's corners). What holds its ends apart is
-    // the body's joins, as ever; the edge only meets things: a particle of
-    // another body against it (pushed apart from its nearest point, the
-    // push shared between the particle and the edge's two ends by where
-    // along the edge it falls, so the body turns as it should), and the
-    // walls' corners (a pillar between its ends). Measured in the chart of
-    // what it is tested against (a particle's: its ends as the space sees
-    // them from there; a corner's: an end's), a straight segment there.
-    // Its index.
-    struct Edge
+    // A shape (see above): its middle (`at`, its drawing's middle of mass)
+    // and its drawing's x axis there (a unit vector in at's chart; its y
+    // axis the x turned a quarter counter-clockwise, or clockwise where
+    // `hand` is −1: a drawing laid mirrored), its velocity (units/s, at's
+    // chart) and spin (rad/s, counter-clockwise in the chart), 1 / its mass
+    // and 1 / its turning inertia about its middle (0: fixed), its corners'
+    // radius, its drag (1/s), its body and what it meets (as a particle's:
+    // category and mask). Its outline: closed loops of corners, each an
+    // offset from the middle in its own frame (x along the axis, y across).
+    struct Shape
     {
-        int a, b;
+        SpacePoint at;
+        Vec2 axis = {1.0f, 0.0f};
+        float hand = 1.0f;
+        Vec2 velocity = {0.0f, 0.0f};
+        float spin = 0.0f;
+        float inverseMass = 1.0f, inverseInertia = 1.0f;
+        float radius = 1.0f;
+        float drag = 0.0f;
+        int body = -1;
+        uint32_t category = 1, mask = ~0u;
+        uint32_t gone = 0; // its body removed (removeBody)
+        std::vector<std::vector<Vec2>> loops;
+        // Where the drawing's own origin lies, in the same frame (to say
+        // where a moved shape's drawing starts: Scene::placedSpec).
+        Vec2 origin = {0.0f, 0.0f};
     };
-    int addEdge(int a, int b);
-    const std::vector<Edge> &edgeList() const { return edges; }
+    // Its index.
+    int addShape(const Shape &shape);
+    const std::vector<Shape> &shapes() const { return shapeBodies; }
+    std::vector<Shape> &shapes() { return shapeBodies; }
+    // A point of a shape: an offset in its frame placed as its corners are
+    // (walked from the middle), its arm (the offset in the middle's chart)
+    // and the turn (cos, sin) from the middle's chart into the chart of
+    // the point reached.
+    struct ShapePoint
+    {
+        SpacePoint at;
+        Vec2 arm;
+        Vec2 turn = {1.0f, 0.0f};
+    };
+    ShapePoint placeShapePoint(const Shape &shape, Vec2 offset) const;
+    // Its corners where they lie now, loop by loop.
+    std::vector<std::vector<SpacePoint>> shapeCorners(int shape) const;
     // Removes a body: its constraints and the springs on it gone, its
-    // particles held still, meeting nothing and marked gone (they keep
-    // their places in particles(): indices stay as they are; not drawn).
+    // particles and shapes held still, meeting nothing and marked gone (they
+    // keep their places in particles() and shapes(): indices stay as they
+    // are; not drawn).
     void removeBody(int body);
     // Removes a constraint: its slot is taken by the next one added (a
     // distance's particles meet again).
@@ -411,8 +457,9 @@ public:
     // rest) while it was 59.9, and grew. Eased, the drift is pulled out
     // and the search's jumps are smoothed; searched outright each substep,
     // they pumped the shape's energy (+90%). Slower eases jolt less: at
-    // this one a triangle of side 60 over the hump keeps its sides within
-    // 2.5% (was 14%), its energy peaking at +59% (measured, 2026-12-08).
+    // this one a triangle of corner particles of side 60 over the hump kept
+    // its sides within 2.5% (was 14%), its energy peaking at +59%
+    // (measured, 2026-12-08, before shapes became a pose).
     static constexpr float LINK_EASE = 0.001f;
     // Substeps per step: more keep stiff shapes stiffer (each constraint is
     // solved once a substep): at 32 a rigid lattice thrown at a wall at
@@ -458,21 +505,25 @@ private:
     std::vector<Nearby> nearby;
     std::vector<std::pair<int, int>> pairs;
     float margin = 0.0f; // how far the walls and pairs reach beyond touching
-    // Found with them, for the edges: the particles that may touch each
-    // edge within the step (edge, particle; in edge order, then particle),
-    // and per edge the walls' corners near it, per end (in that end's
-    // chart, and that chart's cell: asked again should it cross into
-    // another; reach: how far from the end they were asked for).
-    std::vector<std::pair<int, int>> edgePairs;
-    struct EdgeCorners
+    // Found with them, for the shapes: per shape its corners placed (again
+    // whenever it has moved since: placed), per corner the walls within its
+    // reach (as a particle's), per side the walls' corners near it (from
+    // its first corner, in that corner's chart and cell); the shapes and
+    // particles, and the shapes, that may touch within the step.
+    struct ShapeNear
     {
-        int cell[2] = {-1, -1};
-        float reach = 0.0f;
-        std::vector<Vec2> corners[2];
+        std::vector<ShapePoint> corners; // loop after loop
+        std::vector<int> loopStart;      // and one past the last
+        bool placed = false;
+        float reach = 0.0f;              // its farthest corner's arm and its radius
+        std::vector<Nearby> walls;       // per corner
+        std::vector<int> sideCell;       // per side
+        std::vector<std::vector<Vec2>> sideCorners;
     };
-    std::vector<EdgeCorners> edgeCorners;
+    std::vector<ShapeNear> shapeNear;
+    std::vector<std::pair<int, int>> shapeParticles, shapePairs;
     std::vector<NearWall> wallScratch;
-    std::vector<Edge> edges;
+    std::vector<Shape> shapeBodies;
 
     // Whether two particles meet (filters, and their bodies' self contact);
     // joined pairs never do.
@@ -627,16 +678,41 @@ private:
     std::vector<float> stackedBody;
     void collideWalls(int index);
     void collideParticles();
-    // The edges' contacts (see Edge): the step's particles against them,
-    // then each against the walls' corners near it.
-    void collideEdges();
-    void collideEdgeCorners(int edge);
     // The walls' corners within reach of p (in its chart), into out (the
     // ends of the walls wallsNear gives that lie within reach).
     void cornersNear(SpacePoint p, float reach, std::vector<Vec2> &out);
-    // Whether particle k meets edge e (of another body; the filters as
-    // meet's, against the edge's first end).
-    bool meetsEdge(int k, const Edge &e) const;
+    // The shapes' motion over a substep of h seconds (as moveParticles').
+    void moveShapes(float h);
+    // A shape's middle moved by v (its chart), its axis and velocity
+    // carried into the chart reached.
+    void carryAlong(Shape &s, Vec2 v) const;
+    // A shape's corners placed again if it has moved (ShapeNear::placed).
+    ShapeNear &placedShape(int shape);
+    // A contact's hold on a shape: the point's arm (in the middle's chart)
+    // and the turn from the middle's chart into the chart the contact is
+    // measured in; its weight along n there (1/M + (r × n)² / I), its
+    // velocity there, a push of Δλ along n (the point moves its weight × Δλ:
+    // the middle moved, its axis turned) and an impulse along n.
+    struct Hold
+    {
+        int shape;
+        Vec2 arm, turn;
+    };
+    float weightAt(const Hold &h, Vec2 n) const;
+    Vec2 velocityAt(const Hold &h) const;
+    void pushAt(const Hold &h, Vec2 n, float lambda);
+    void impulseAt(const Hold &h, Vec2 n, float impulse);
+    // The shapes' contacts: each corner against the walls, each side
+    // against the walls' corners, the particles and the other shapes
+    // against their outlines.
+    void collideShapes();
+    void collideShapeWalls(int shape);
+    void collideShapeParticle(int shape, int particle);
+    void collideShapeShape(int a, int b);
+    // Whether a shape meets a particle, or another shape (the filters as
+    // meet's).
+    bool meetsShape(int shape, const Particle &p) const;
+    bool shapesMeet(int a, int b) const;
     // Particles pushed off the obstacles, as they are `ahead` seconds
     // before the end of the step.
     void collideObstacles(float ahead);

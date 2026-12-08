@@ -1,6 +1,7 @@
 #include "mobius/scene/scene.hpp"
 #include "mobius/core/json.hpp"
 #include "mobius/shapes/laid_cache.hpp"
+#include "mobius/shapes/triangulate.hpp"
 #include "mobius/surface/surface_ray.hpp"
 #include <glm/geometric.hpp>
 #include <cmath>
@@ -255,6 +256,8 @@ std::vector<Vec2> Scene::restOf(const ParticleWorld &world, const ParticleBody &
     const Vec2 x = surface.chartDirection(spec.place3.triangle, fx), y = surface.chartDirection(spec.place3.triangle, fy);
     const SpacePoint start = {spec.place3.triangle, surface.chartPoint(spec.place3)};
     std::vector<Vec2> out;
+    if (body.shape >= 0) // a shape keeps its own pose
+        return out;
     for (int i : body.particles)
         out.push_back(toFrame(space->between(start, world.particles()[i].at), x, y));
     return out;
@@ -263,6 +266,27 @@ std::vector<Vec2> Scene::restOf(const ParticleWorld &world, const ParticleBody &
 bool Scene::placedSpec(const ParticleWorld &world, const ParticleBody &body, const BodySpec &spec,
                        const std::vector<Vec2> &rest, BodySpec &out) const
 {
+    if (body.shape >= 0)
+    {
+        // A shape: its drawing's start walked from its middle, its turn
+        // its axis's in the surface's frame there.
+        const ParticleWorld::Shape &shape = world.shapes()[body.shape];
+        const SpacePoint start = world.placeShapePoint(shape, shape.origin).at;
+        const Surface::Place place = placeAt(shape.at);
+        glm::vec3 fx, fy;
+        surface.frame(place, fx, fy);
+        const Vec2 x = surface.chartDirection(shape.at.cell, fx), y = surface.chartDirection(shape.at.cell, fy);
+        out = spec;
+        out.speed = 0.0f;
+        out.rotation = std::atan2(shape.axis.dot(y), shape.axis.dot(x));
+        out.place3 = placeAt(start);
+        out.start = start;
+        glm::vec3 sx, sy;
+        surface.frame(out.place3, sx, sy);
+        out.way = chartWay(start.cell, sx * std::cos(out.rotation) + sy * std::sin(out.rotation));
+        out.placed = true;
+        return out.file.empty() || loadDrawing(out);
+    }
     if (body.particles.empty() || rest.size() != body.particles.size())
         return false;
     glm::vec3 middle(0.0f);
@@ -508,10 +532,21 @@ ParticleBody Scene::add(ParticleWorld &world, const BodySpec &spec, std::shared_
             const SpacePoint from = {tri, surface.chartPoint(spec.place3)};
             const float mass =
                 spec.mass > 0.0f ? spec.mass : shapeMass(shapeArea(loops).area, spec.spacing, spec.material.mass);
-            body = spec.outlined() && spec.shape == "circle" && spec.height <= 0.0f
-                       ? addParticleCircle(world, from, 0.5f * spec.size, mass, spec.material)
-                       : addParticleShape(world, from, loops, spec.tolerance, mass, spec.material, alongX, alongY);
-            setParticleBodyVelocity(world, body, at, along * spec.speed);
+            if (spec.outlined() && spec.shape == "circle" && spec.height <= 0.0f)
+            {
+                body = addParticleCircle(world, from, 0.5f * spec.size, mass, spec.material);
+                setParticleBodyVelocity(world, body, at, along * spec.speed);
+                return body;
+            }
+            body = addShapeBody(world, from, loops, spec.tolerance, mass, spec.material, alongX, alongY);
+            if (body.shape >= 0)
+            {
+                // Its velocity carried to its middle, as its axis was.
+                const Vec2 middle = shapeArea(loops).middle;
+                Vec2 velocity = along * spec.speed;
+                space->move(from, alongX * middle.x + alongY * middle.y, &velocity);
+                world.shapes()[body.shape].velocity = velocity;
+            }
             return body;
         }
         body = addParticleFill(world, {tri, surface.chartPoint(spec.place3)}, loops, spec.spacing, spec.material,
@@ -599,16 +634,29 @@ bool Scene::structure(const std::string &name, ParticleMaterial &out)
 
 // ---------------------------------------------------------------------------
 // freeze — the body's triangles' edges that only one of them has, chained
-// into loops (its outline, as its particles lie now); each edge walked along
-// the surface from particle to particle, a wall a triangle it crosses (its
-// ends as the triangle's corner weights). The walls filed again with the
-// loaded ones and every frozen body's.
+// into loops (its outline, as its particles lie now; a shape's: its
+// corners), laid as walls (freezeOutline).
 // ---------------------------------------------------------------------------
 void Scene::freeze(const ParticleWorld &world, const ParticleBody &body, std::shared_ptr<const BodySpec> spec)
 {
     const std::vector<ParticleWorld::Particle> &points = world.particles();
     Frozen f;
     f.spec = std::move(spec);
+    if (body.shape >= 0)
+    {
+        // A shape: its outline where its corners lie, its triangles its
+        // outline's, each corner placed as the shape places them.
+        const ParticleWorld::Shape &shape = world.shapes()[body.shape];
+        f.outline = world.shapeCorners(body.shape);
+        const Triangulation cut = triangulate(shape.loops);
+        std::vector<SpacePoint> placed;
+        for (const Vec2 p : cut.points)
+            placed.push_back(world.placeShapePoint(shape, p).at);
+        for (const std::array<int, 3> &t : cut.triangles)
+            f.triangles.push_back({placed[t[0]], placed[t[1]], placed[t[2]]});
+        freezeOutline(std::move(f));
+        return;
+    }
     std::map<std::pair<int, int>, int> edgeCount;
     for (const std::array<int, 3> &t : body.triangles)
     {
@@ -650,6 +698,17 @@ void Scene::freeze(const ParticleWorld &world, const ParticleBody &body, std::sh
             }
             f.outline.push_back(loop);
         }
+    freezeOutline(std::move(f));
+}
+
+// ---------------------------------------------------------------------------
+// freezeOutline — a frozen body's outline walked along the surface, edge by
+// edge, a wall in each triangle it crosses (its ends as the triangle's
+// corner weights); the walls filed again with the loaded ones and every
+// frozen body's.
+// ---------------------------------------------------------------------------
+void Scene::freezeOutline(Frozen f)
+{
     // A chart point of triangle t as its corner weights (corners 1, 2).
     auto weights = [&](int t, Vec2 p) {
         const Vec2 a = surface.charts[t].corner[1], b = surface.charts[t].corner[2];
