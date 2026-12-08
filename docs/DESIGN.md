@@ -27,6 +27,11 @@ A surface is a triangle mesh (OBJ; `Surface::load`, scaled to level units).
   by summing distances: summing left a hair short and carried points across
   sides they never reached.
 
+- **A mesh without UVs** (a sphere or torus made for a new map) has no
+  map frame: `Surface::frame` lays the world's +x onto the triangle (its
+  +z where the triangle faces along x) and `direction` gives none (it read
+  past its arrays, and bodies dropped there were laid out along zero).
+
 ## Walls
 
 - Walls are straight stretches **filed by the triangle they cross**

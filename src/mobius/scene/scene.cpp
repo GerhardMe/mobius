@@ -659,9 +659,34 @@ void Scene::freeze(const ParticleWorld &world, const ParticleBody &body, std::sh
     f.spec = std::move(spec);
     if (body.shape >= 0)
     {
-        // A shape: its outline where its corners lie, its triangles its
-        // outline's, each corner placed as the shape places them.
+        // A shape: as drawn (its drawing's pieces: a shrine's every part,
+        // at its true size), its walls along each piece's outline; one
+        // without a drawing, its outline where its corners lie (set in by
+        // its radius: the shape as it meets things). Each point placed as
+        // the shape places its corners.
         const ParticleWorld::Shape &shape = world.shapes()[body.shape];
+        if (!shape.drawing.empty())
+        {
+            for (const ParticleWorld::Shape::Piece &piece : shape.drawing)
+            {
+                std::vector<SpacePoint> placed;
+                for (const Vec2 p : piece.points)
+                    placed.push_back(world.placeShapePoint(shape, p).at);
+                for (const std::array<int, 3> &t : piece.triangles)
+                {
+                    f.triangles.push_back({placed[t[0]], placed[t[1]], placed[t[2]]});
+                    f.elements.push_back(piece.piece);
+                }
+                for (const std::vector<int> &loop : piece.loops)
+                {
+                    f.outline.emplace_back();
+                    for (int k : loop)
+                        f.outline.back().push_back(placed[k]);
+                }
+            }
+            freezeOutline(std::move(f));
+            return;
+        }
         f.outline = world.shapeCorners(body.shape);
         const Triangulation cut = triangulate(shape.loops);
         std::vector<SpacePoint> placed;

@@ -282,6 +282,8 @@ glm::vec3 Surface::normal(const Place &place) const
 glm::vec3 Surface::direction(const Place &place, Vec2 uvDirection) const
 {
     const int t = place.triangle;
+    if (!hasUvs())
+        return glm::vec3(0.0f); // (no layout: frame lays the world's axes instead)
     const Vec2 e1 = uvs[3 * t + 1] - uvs[3 * t], e2 = uvs[3 * t + 2] - uvs[3 * t];
     const float det = e1.x * e2.y - e1.y * e2.x;
     if (std::fabs(det) < 1e-12f)
@@ -296,10 +298,25 @@ glm::vec3 Surface::direction(const Place &place, Vec2 uvDirection) const
 
 // ---------------------------------------------------------------------------
 // frame — see the header: the UV layout's +u and −v carried onto the
-// triangle (direction), the second made square to the first.
+// triangle (direction), the second made square to the first. Without a UV
+// layout (a sphere, a torus made for a new map): the world's +x laid onto
+// the triangle (its +z where the triangle faces nearly along x), y at
+// right angles to it as a map's +y lies to its +x (x × the normal: on a
+// floor facing +y, +z).
 // ---------------------------------------------------------------------------
 void Surface::frame(const Place &place, glm::vec3 &x, glm::vec3 &y) const
 {
+    if (!hasUvs())
+    {
+        const glm::vec3 n = normal(place);
+        auto laid = [&](glm::vec3 axis) { return axis - n * glm::dot(axis, n); };
+        x = laid({1.0f, 0.0f, 0.0f});
+        if (glm::length(x) < 0.3f)
+            x = laid({0.0f, 0.0f, 1.0f});
+        x = glm::normalize(x);
+        y = glm::normalize(glm::cross(x, n));
+        return;
+    }
     x = direction(place, {1.0f, 0.0f});
     const glm::vec3 down = direction(place, {0.0f, -1.0f});
     const glm::vec3 square = down - x * glm::dot(down, x);
