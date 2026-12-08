@@ -175,8 +175,8 @@ SpacePoint posePoint(const Skin &skin, const Skin::Bind &bind, const std::vector
                      const ParticleSpace &space, SkinTurn &turn);
 
 // ---------------------------------------------------------------------------
-// SkinSheet — skins to draw solid (BodyDrawer::Look::skins),
-// laid out as the GPU reads them: per triangle of a skin its three
+// SkinSheet — skins to draw solid (BodyLook::skins), laid out flat for
+// meshBodies: per triangle of a skin its three
 // corners (each bound as Skin::Bind, to a triangle of its body) and its
 // shape's number; the bodies' triangles the corners are bound to, each with
 // its sides' rest lengths. Drawn, a corner is where its weights put it
@@ -203,7 +203,6 @@ struct SkinSheet
         int32_t particle[3];
         float rest[3]; // its sides' lengths: 0 to 1, 1 to 2, 2 to 0
     };
-    static_assert(sizeof(Corner) == 24 && sizeof(Triangle) == 24, "six 4-byte words each, as the GPU reads them");
     static constexpr float TEAR = 1.5f;
     std::vector<Corner> corners; // three a triangle of a skin
     // Per triangle of a skin (corners / 3): its shape's number (the low 16
@@ -211,8 +210,7 @@ struct SkinSheet
     // eye for each, so the later of overlapping pieces shows).
     std::vector<int32_t> shapes;
     std::vector<Triangle> triangles;
-    // The chains' words, as the GPU reads them (places in it counted from
-    // its start). A chain: where its particles' list is, how many, its
+    // The chains' words (places in it counted from its start). A chain: where its particles' list is, how many, its
     // parent triangle (in triangles; -1: none), its hand, its rest root
     // tangent (x, y), its parent's rest sides from its corner 0 to 1 and to
     // 2 (x, y each), its last segment's rest length, 0 (12 words); then its

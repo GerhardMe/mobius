@@ -44,7 +44,6 @@ SurfaceParticleSpace::SurfaceParticleSpace(const Surface &surface, const Surface
         cell.x = x;
         cell.y = y;
         cell.inverseDet = std::fabs(det) > 1e-12f ? 1.0f / det : 0.0f;
-        cell.unused[0] = cell.unused[1] = 0.0f;
     }
     meanEdge = surface.triangles.empty() ? 0.0f : edges / static_cast<float>(3 * surface.triangles.size());
 }

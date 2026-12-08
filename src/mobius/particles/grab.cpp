@@ -159,7 +159,7 @@ void Grab::setPull(ParticleWorld &world, float share)
 
 // ---------------------------------------------------------------------------
 // release, forget, stepAlone — see the header. A body let go stopped
-// through ParticleWorld::stopBody (patched on the GPU, nothing fetched).
+// through ParticleWorld::stopBody.
 // ---------------------------------------------------------------------------
 void Grab::release(ParticleWorld &world, bool paused)
 {

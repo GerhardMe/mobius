@@ -21,12 +21,10 @@ struct SurfaceWalls
     };
     std::vector<int> start;
     std::vector<Wall> walls;
-    int version = 0; // raised by each set (the GPU's copy given again)
 
     // Files walls given by triangle (byTriangle[t]: triangle t's).
     void set(const std::vector<std::vector<Wall>> &byTriangle)
     {
-        version++;
         start.assign(byTriangle.size() + 1, 0);
         walls.clear();
         for (size_t t = 0; t < byTriangle.size(); t++)

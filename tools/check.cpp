@@ -3,16 +3,7 @@
 #include "mobius/particles/skin.hpp"
 #include "png_file.hpp"
 #include "mobius/core/thread_pool.hpp"
-#include "mobius/gpu/gpu_physics.hpp"
-#ifndef __EMSCRIPTEN__ // (no OpenGL 4.3 on the web)
-#include "gpu_context.hpp"
-#endif
-#ifdef MOBIUS_WEBGPU
-#include "mobius/gpu/webgpu_device.hpp"
-#include "webgpu_context.hpp"
-#endif
 #include <glm/geometric.hpp>
-#include <memory>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -107,8 +98,7 @@ void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const Particl
 // ---------------------------------------------------------------------------
 // runCheck — see the header.
 // ---------------------------------------------------------------------------
-bool runCheck(const std::string &scenePath, const std::string &surfacesDir, const std::string &pngPath, bool onGpu,
-              bool profile, bool onWebGpu, bool noWait, bool lateReads)
+bool runCheck(const std::string &scenePath, const std::string &surfacesDir, const std::string &pngPath)
 {
     Scene scene;
     if (!scene.load(scenePath, surfacesDir))
@@ -116,50 +106,6 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
     ThreadPool pool;
     ParticleWorld world(*scene.space);
     world.pool = &pool;
-    world.lateReads = lateReads;
-    // The contexts before the physics: it lets go of its buffers first.
-#ifndef __EMSCRIPTEN__
-    GpuContext context;
-#endif
-#ifdef MOBIUS_WEBGPU
-    WebGpuContext webGpu;
-#endif
-    GpuPhysics gpu;
-    gpu.profile = profile;
-    gpu.waitForBreaks = !noWait;
-#ifndef __EMSCRIPTEN__
-    if (onGpu)
-    {
-        if (!context.open() || !gpu.init(*scene.space))
-            return false;
-        printf("Physics on the GPU: %s\n", context.device().c_str());
-        world.gpu = &gpu;
-    }
-#else
-    if (onGpu)
-    {
-        fprintf(stderr, "No OpenGL in the WebAssembly build: --webgpu\n");
-        return false;
-    }
-#endif
-#ifdef MOBIUS_WEBGPU
-    if (onWebGpu)
-    {
-        if (!webGpu.open())
-            return false;
-        auto device = std::make_unique<WebGpuDevice>(webGpu.instance, webGpu.device);
-        if (!device->init() || !gpu.start(std::move(device), *scene.space))
-            return false;
-        printf("Physics on the GPU: %s\n", webGpu.name().c_str());
-        world.gpu = &gpu;
-    }
-#else
-    if (onWebGpu)
-    {
-        fprintf(stderr, "Built without WebGPU\n");
-        return false;
-    }
-#endif
     const std::vector<ParticleBody> bodies = scene.populate(world).bodies;
     printf("%s on %s: %zu bodies, %zu particles\n", scenePath.c_str(), scene.surfaceFile.c_str(), bodies.size(),
            world.particles().size());
@@ -212,16 +158,6 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
         stepping += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     printf("  %.2f ms a frame\n", stepping / frames);
-    if (onGpu || onWebGpu)
-        printf("  GPU: %.3f ms a step in its shaders; %d colours, %d batches in %zu phases (%d big); fell short: %u links, %u walls, %u "
-               "neighbours, %u touches\n",
-               gpu.gpuMs / std::max(1L, gpu.timed), gpu.colourCount, gpu.batchCount, gpu.phases.size(),
-               gpu.batchCount - gpu.sharedBatches, gpu.lostLinks, gpu.lostWalls,
-               gpu.lostNeighbours, gpu.lostTouches);
-    for (int p = 0; p < GpuPhysics::PROGRAMS; p++)
-        if (gpu.profileCount[p] > 0)
-            printf("  GPU %-14s %.4f ms a dispatch, %.3f ms a frame\n", GpuPhysics::programName(p),
-                   gpu.profileMs[p] / gpu.profileCount[p], gpu.profileMs[p] / frames);
     const bool ok = savePng(pngPath, TILE * columns, TILE, rgba);
     printf("%s %s\n", ok ? "Saved" : "Could not save", pngPath.c_str());
     return ok;

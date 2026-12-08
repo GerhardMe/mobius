@@ -123,7 +123,6 @@ candidate against every other. Now:
   the mean at a few per cent; an unfolding is not. Its joins are still
   solved, which is what opens it.
 
-The sunflower, the speed cap and the margin are in the GPU's shaders too;
 `unfold` keeps its queue and marks per thread. A creature stacked at the
 hump's edge now steps in at most 67 ms, one stacked in the open in 6. None of this changed a scene's timeline.
 
@@ -195,88 +194,25 @@ sides, neighbours and frame in one record):
     measuring the shortest way *within* the strip would fix it without a
     jump.
 
-The engine's data are held as the GPU holds them: `Particle` and
-`Constraint` plain records of 4-byte numbers (asserted), and `MeshCell`.
-
 Measured on the CPU (Displaced, hump map, ~300 particles): the surface's
 geometry was over half the cost; the fast `move`, `between` with the turn,
 and islands on threads took the physics from 9.9 to 4.7 ms a frame.
 
-## The physics on the GPU (`gpu/`)
+## Drawing the bodies (`draw/`)
 
-- **One `GpuPhysics`, two devices.** What it asks of the GPU goes through
-  `GpuDevice` (buffers by binding, runs of dispatches, readback slots):
-  `GlDevice` (OpenGL 4.3, GLSL, a memory barrier between dispatches,
-  fences) or `WebGpuDevice` (WGSL, one compute pass a run; uniforms a
-  256-byte slot each, bound at an offset; readbacks mapped). The WGSL is
-  the GLSL line for line, so both give the same timelines; where WGSL
-  differs (typed atomics, a weak compare-and-swap, pointers for out
-  parameters) is listed in `webgpu_shaders.cpp`.
-- **The data stay on the GPU.** The buffers are copies of the CPU's arrays
-  (4-byte numbers; std430 lays them out the same). The world
-  (`ParticleWorld::gpu`) fetches particles and constraints only when
-  something reads or changes them, and reads a few bytes a frame (how many
-  broke).
-- **The solve order differs from the CPU's,** so results are near, not
-  equal (`hump.json` equal to its printed decimal; energy through the
-  throat within 0.1%):
-  - joins by colour (greedy, no two of a colour sharing a particle) within
-    a workgroup per batch of islands, held in shared memory; a body of more
-    than 512 particles is cut into pieces along a walk through its joins, a
-    workgroup a piece, the joins across the cuts in a second dispatch
-    (`JOINS_BIG`);
-  - contacts all at once, each particle summing its neighbours' pushes.
-- **Unfoldings** between particles are searched in a pass of their own and
-  kept in a hash table on the GPU (the search inside the joins' shader made
-  it four times slower, run or not). A pair not kept yet is measured by its
-  3D offset that once; across a sharp fold that is up to 29% short, so such
-  a measure never breaks a join, and one plainly wrong (a distance off its
-  rest by over 5%, an angle turned over 0.1 rad in a substep) leaves the
-  join alone that substep.
-- **Long joins' links** carry and check on the GPU in the joins' `links`,
-  behind `#ifdef JOINS` so the other programs compile as they did.
-- **Stacked bodies:** the marks are the Mark passes; a marked body's joins
-  measured far are solved by their 3D offset. The mark only reads (through
-  a join's own link or the 3D chord).
-- **Breaks** are done on the GPU in their substep (marked, their resting
-  angles with them, their cost taken from their particles). The world reads
-  a frame's breaks a frame late and does the bookkeeping (bodies split) on
-  its own copy of the topology, given back as patches.
-- **No frame waits.** What only reads is served from a snapshot of the
-  step before (`ParticleWorld::lateReads`). What changes the world fetches
-  it first, but for velocities and masses, which are patched in place
-  (`setMotion`: a grab let go, `stepAlone`). With `waitForBreaks` off (the
-  browser) a snapshot is read only when its mapping is back (two or three
-  frames there), and the newest back is never written over.
-- **What falls back to the CPU:** obstacles, springs other than the grab's,
-  edges.
-- **WebGPU's buffer limit** (8 storage buffers promised, 10 to 16 given):
-  each program is its library cut down to what its entry point reaches,
-  its layout read from what is left (the joins use 9). In the browser,
-  waiting suspends through JSPI.
-- Measuring: `mobius-check scene.json out.png --gpu --profile`.
-
-### Drawing the bodies, and switching
-
-- The bodies are drawn where the physics is: on the GPU a compute pass
-  (`BodyDrawer`) writes their triangles into the vertex buffer the host
-  draws, laid out by layer; on the CPU `meshBodies` makes the same ones in
-  the same order. A host draws one vertex buffer either way, and nothing is
-  read back.
+- `meshBodies` makes the bodies' triangles into one vertex buffer the host
+  draws, laid out by layer (`BodyLook`), the solid skins' shape samples
+  last.
 - **The Structure look:** a particle is a dim halo at its true radius
   (where it collides) with a bright core (0.4 of it), its joins ribbons
   0.22 of the radius wide, coloured from the body's colour to blood red by
   their share of the way past a tenth to breaking (`CALM`;
   `forEachDistanceStrain`, `forEachAngleStrain`).
 - Halos, joins and cores lie along the surface: a rim's corners and a
-  join's middle are walked out from the particle (`move`; on the GPU the
-  physics' `go`), so over a fold they bend with it. A body is lifted half
+  join's middle are walked out from the particle (`move`), so over a fold they bend with it. A body is lifted half
   its radius towards the camera, its layers 0.15 of the radius apart,
   moved along the ray to the eye (so nothing moves on screen): a walked
   fan is a chord, up to a third of the radius under the surface.
-- `setGpu` moves a running world between the two: the GPU's copy fetched
-  first (it is newer), given to the new one at its first step.
-
 ## Bodies from drawings (`particles/particle_shapes`)
 
 Every body is particles and joins (distances, and angles round each
@@ -423,43 +359,26 @@ spacing leave the body empty (below).
 - **Rays far out on a curved surface** (a cow's legs, horns) spiral and
   sparkle: true to the surface, not the mesh's resolution.
 
-## Lessons of the GPU and the web
+## The GPU: tried, and taken out (2026-12-08)
 
-- **Nothing in a frame may fetch the GPU's world:** `particles()` and
-  `constraintList()` do (they wait and hand everything back), so
-  bookkeeping after a break reads `particlesKept()` and the lists it is
-  given. One such fetch in `giveBodies` both waited and changed the steps
-  after.
-- **A shader pass must not touch what the solver uses.** Making a link
-  looks the pair up in the search's kept unfolds and asks for it if
-  missing: a pass that only meant to measure changed the search's queue,
-  and the steps after, by a hair. Measure through a join's own link, or the
-  3D chord.
-- **A branch inside the measure's arithmetic** changes what the shader
-  compiler makes of the code around it: scenes that never take the branch
-  drifted by a hair. Keep decisions out of the arithmetic (in the links, or
-  as a word read beside it).
-- **Limits met:** 16 storage buffers a shader on NVIDIA's (WebGPU promises
-  8; the joins use 9); WebGPU's uniform slot (`WebGpuDevice::Slot`, 256
-  bytes) is full; the physics' bindings run to 21 (21: the bodies' mark
-  scratch), the draw's from 22. A new number for a pass goes into a buffer
-  or a constant. WGSL reserves more words than GLSL (`ref`).
-- **Atomics decide which joins break first,** so a big crash
-  (`bench/big.json`) differs from itself run to run on OpenGL; the scenes
-  do not. Chaotic scenes (drift's crush) magnify any hair into different
+The whole step once ran on the GPU too (OpenGL 4.3 and WebGPU, GLSL and
+WGSL line for line with the CPU), the data kept there. It was taken out:
+every physics change was made and checked three times, the GPU's solve
+order made its results near the CPU's, never equal, and nothing needed it
+(Displaced and every scene here are the CPU's: the Intel UHD 620's GPU
+cost a near flat 11–25 ms a step, which the CPU beats under about 500
+particles; the RTX 2080 won only busy scenes). The code is in git
+(`git show a118bb8:src/mobius/gpu/`), its measurements in
+`git show 09e11d9:docs/PLAN.md`.
+
+## Lessons of the web
+
+- **Chaotic scenes** (drift's crush) magnify any hair into different
   break counts: compare a change's timelines line for line against the
-  build before it, never against a memory of them.
+  build before it (`tools/compare.sh`), never against a memory of them.
 - **The wasm build** repeats itself exactly but its maths library
   (Emscripten's musl: `sin`, `cos`, `atan2`, `acos`) rounds some results
   otherwise than glibc, so its timelines are the native ones until
   something breaks, then near. The engine's own trigonometry
   (`core/fast_math.hpp`) everywhere would make them the same, changing the
   native timelines once.
-- **The browser's WebGPU (Dawn) is stricter** than wgpu-native (a mapped
-  range asked for twice). emdawnwebgpu forgets a mapping unmapped while
-  pending and mapped again before its rejection returns (the buffer then
-  never unmaps): `WebGpuDevice` retires such a buffer and gives the slot a
-  new one.
-- **Mesa's Intel driver** counts no compute work in a time-elapsed query
-  and writes its timestamps before the work: GPU times there come from
-  WebGPU's timestamp queries only.
