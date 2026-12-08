@@ -22,7 +22,6 @@
 #include "mobius/particles/particle_shapes.hpp"
 #include "mobius/particles/particle_space.hpp"
 #include "mobius/particles/particle_world.hpp"
-#include "mobius/particles/skin.hpp"
 #include "mobius/scene/scene.hpp"
 #include "mobius/shapes/laid_shapes.hpp"
 #include "mobius/shapes/svg_shape.hpp"

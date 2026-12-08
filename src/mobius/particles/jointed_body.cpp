@@ -1,4 +1,5 @@
 #include "mobius/particles/jointed_body.hpp"
+#include "mobius/shapes/triangulate.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -6,12 +7,37 @@ namespace mobius
 {
 namespace
 {
-// A chart vector in the terms of a frame's axes laid in the chart.
-Vec2 toFrame(Vec2 v, Vec2 x, Vec2 y)
+// Whether a point (the shape's frame) lies within reach of the outline of
+// loops (its sides), or inside it.
+bool nearOutline(Vec2 p, const std::vector<std::vector<Vec2>> &loops, float reach)
 {
-    const float det = x.x * y.y - x.y * y.x;
-    return std::fabs(det) < 1e-12f ? Vec2{0.0f, 0.0f}
-                                   : Vec2{(v.x * y.y - v.y * y.x) / det, (x.x * v.y - x.y * v.x) / det};
+    bool inside = false;
+    for (const std::vector<Vec2> &loop : loops)
+        for (size_t i = 0, j = loop.size() - 1; i < loop.size(); j = i++)
+        {
+            const Vec2 a = loop[i], b = loop[j];
+            if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
+                inside = !inside;
+            if (Vec2::distToSegment(p, a, b) < reach)
+                return true;
+        }
+    return inside;
+}
+// A closed loop cut by a line: what of it lies where (p - at) · way <= 0
+// (Sutherland–Hodgman against one side).
+std::vector<Vec2> cutLoop(const std::vector<Vec2> &loop, Vec2 at, Vec2 way)
+{
+    std::vector<Vec2> out;
+    for (size_t i = 0; i < loop.size(); i++)
+    {
+        const Vec2 a = loop[i], b = loop[(i + 1) % loop.size()];
+        const float da = (a - at).dot(way), db = (b - at).dot(way);
+        if (da <= 0.0f)
+            out.push_back(a);
+        if ((da < 0.0f && db > 0.0f) || (da > 0.0f && db < 0.0f))
+            out.push_back(a + (b - a) * (da / (da - db)));
+    }
+    return out;
 }
 } // namespace
 
@@ -34,25 +60,32 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
     auto laid = [&](Vec2 p) { return space.move(centre, x * p.x + y * p.y); };
     auto soft = [&](int part) { return shape.parts[part].spine.size() >= 2; };
 
-    // The rigid parts: one lattice in all their outlines.
+    // The rigid parts: one shape round all their outlines, a piece of its
+    // drawing per drawn element.
     std::vector<std::vector<Vec2>> rigidLoops;
+    std::vector<int> rigidPieces;
     for (const SvgShape::Outline &o : shape.outlines)
         if (o.closed && !soft(o.part))
+        {
             rigidLoops.push_back(o.points);
-    out.rigid = addParticleFill(world, centre, rigidLoops, spacing, material, x, y, true);
-    std::vector<Vec2> rigidRest;
-    for (size_t k = 0; k < out.rigid.particles.size(); k++)
-    {
-        world.particles()[out.rigid.particles[k]].category = JointedBody::RIGID;
-        rigidRest.push_back(toFrame(out.rigid.rest[k], x, y));
-    }
-    if (out.rigid.particles.empty())
-        return out; // nothing to hang limbs on or bind to: empty (see the header)
+            rigidPieces.push_back(o.element);
+        }
+    const float mass = shapeMass(shapeArea(unionLoops(rigidLoops)).area, spacing, material.mass);
+    out.rigid = addShapeBody(world, centre, rigidLoops, JointedBody::SIMPLIFY * spacing, mass, material, x, y,
+                             rigidPieces);
+    if (out.rigid.shape < 0)
+        return out; // nothing to hang limbs on: empty (see the header)
+    ParticleWorld::Shape &head = world.shapes()[out.rigid.shape];
+    head.category = JointedBody::RIGID;
+    const int shapeIndex = out.rigid.shape;
+    const Vec2 middle = head.origin * -1.0f; // the shape's middle in the drawing
+    const std::vector<std::vector<Vec2>> outline = head.loops;
+    const float shapeRadius = head.radius;
 
     // The limbs.
     for (int part = 0; part < static_cast<int>(shape.parts.size()); part++)
     {
-        if (!soft(part) || out.rigid.particles.empty())
+        if (!soft(part))
             continue;
         const SvgShape::Part &p = shape.parts[part];
         const std::vector<Vec2> &spine = p.spine;
@@ -117,16 +150,15 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
         }
         limb.segmentMass = segmentMass;
         limb.springDamping = p.limb.springDamping;
-        // The root held fast to the rigid part's three nearest particles;
-        // its farthest for the root joint's leverage.
+        // The root held at its point of the shape; the shape's corner
+        // farthest from it for the root joint's leverage.
         const int root = limb.particles[0];
-        std::vector<std::pair<float, int>> byDistance;
-        for (int h : out.rigid.particles)
-            byDistance.push_back({space.between(world.particles()[root].at, world.particles()[h].at).lengthSq(), h});
-        std::sort(byDistance.begin(), byDistance.end());
-        for (size_t k = 0; k < byDistance.size() && k < 3; k++)
-            world.addDistance(root, byDistance[k].second, 0.0f);
-        const int far = byDistance.back().second;
+        world.addShapeJoint(root, shapeIndex, 0.0f);
+        Vec2 far = {0.0f, 0.0f};
+        for (const std::vector<Vec2> &loop : outline)
+            for (const Vec2 c : loop)
+                if ((c - (spine[0] - middle)).lengthSq() > (far - (spine[0] - middle)).lengthSq())
+                    far = c;
         for (size_t i = 0; i + 1 < limb.particles.size(); i++)
             world.addDistance(limb.particles[i], limb.particles[i + 1], 0.0f);
         auto inertiaOf = [&](size_t k) {
@@ -145,33 +177,34 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
             limb.compliances.push_back(compliance);
             limb.dampings.push_back(damping);
             limb.inertias.push_back(inertia);
-            const int before = i == 0 ? far : limb.particles[i - 1];
             limb.angles.push_back(
-                world.addAngle(before, limb.particles[i], limb.particles[i + 1], compliance, damping, p.limb.bend));
+                i == 0 ? world.addShapeAngle(shapeIndex, far, limb.particles[0], limb.particles[1], compliance, damping,
+                                             p.limb.bend)
+                       : world.addAngle(limb.particles[i - 1], limb.particles[i], limb.particles[i + 1], compliance,
+                                        damping, p.limb.bend));
             limb.shapes.push_back(world.shapeAngle(limb.angles.back()));
         }
         out.limbs.push_back(std::move(limb));
     }
 
     // What overlaps at rest does not meet (it would fly apart): a limb's
-    // root (held fast to the rigid part: it meets only the walls), a limb's
-    // particle lying on the rigid part's (as its base), and two limbs that
-    // lie on each other beyond their roots.
+    // root (held to the shape: it meets only the walls), a limb's particle
+    // lying on the shape (as its base), and two limbs that lie on each other
+    // beyond their roots.
     const std::vector<ParticleWorld::Particle> &points = world.particles();
     auto overlap = [&](int a, int b) {
         const float reach = points[a].radius + points[b].radius;
         return space.between(points[a].at, points[b].at).lengthSq() < reach * reach;
     };
     for (const JointedBody::Limb &limb : out.limbs)
-        world.particles()[limb.particles[0]].mask &= ParticleWorld::WALLS; // held fast to the rigid part
+        world.particles()[limb.particles[0]].mask &= ParticleWorld::WALLS; // held to the shape
     for (const JointedBody::Limb &limb : out.limbs)
-        for (int i : limb.particles)
-            for (int r : out.rigid.particles)
-                if (overlap(i, r))
-                {
-                    world.particles()[i].mask &= ~JointedBody::RIGID;
-                    break;
-                }
+    {
+        const std::vector<Vec2> &spine = shape.parts[limb.part].spine;
+        for (size_t k = 0; k < limb.particles.size(); k++)
+            if (nearOutline(spine[k] - middle, outline, points[limb.particles[k]].radius + shapeRadius))
+                world.particles()[limb.particles[k]].mask &= ~JointedBody::RIGID;
+    }
     for (size_t a = 0; a < out.limbs.size(); a++)
         for (size_t b = a + 1; b < out.limbs.size(); b++)
         {
@@ -184,59 +217,27 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
                 world.setApart(out.limbs[a].body, out.limbs[b].body, true);
         }
 
-    // One skin over it all: the rigid parts in the lattice, each limb along
-    // its chain, its root turning with the lattice's triangle nearest it.
-    std::vector<std::vector<Vec2>> loops;
-    std::vector<int> loopPart, loopPiece;
-    std::vector<Skin::Chain> chains;
-    const float hand = x.x * y.y - x.y * y.x < 0.0f ? -1.0f : 1.0f;
-    for (size_t l = 0; l < out.limbs.size(); l++)
+    // Each limb's base (its outline in front of its spine's root: the
+    // drawing's, lying along the rigid part) drawn with the shape, in its
+    // limb's element, so the limb grows out of it.
+    for (const JointedBody::Limb &limb : out.limbs)
     {
-        Skin::Chain chain;
-        chain.particles = out.limbs[l].particles;
-        chain.spine = shape.parts[out.limbs[l].part].spine;
-        chain.hand = hand;
-        chains.push_back(chain);
-    }
-    std::vector<size_t> loopOutline;
-    for (size_t k = 0; k < shape.outlines.size(); k++)
-    {
-        const SvgShape::Outline &o = shape.outlines[k];
-        if (!o.closed)
-            continue;
-        loopOutline.push_back(k);
-        int part = -1;
-        for (size_t l = 0; l < out.limbs.size(); l++)
-            if (out.limbs[l].part == o.part)
-                part = static_cast<int>(l);
-        loops.push_back(o.points);
-        loopPart.push_back(part);
-        loopPiece.push_back(o.element);
-    }
-    out.skin = makeSkin(loops, loopPart, out.rigid, rigidRest, chains, spacing, loopPiece);
-    // Its map from the drawing's points per outline (open ones -1).
-    std::vector<std::vector<int>> outlinePoint;
-    for (const SvgShape::Outline &o : shape.outlines)
-        outlinePoint.push_back(std::vector<int>(o.points.size(), -1));
-    for (size_t l = 0; l < loopOutline.size() && l < out.skin.outlinePoint.size(); l++)
-        outlinePoint[loopOutline[l]] = out.skin.outlinePoint[l];
-    out.skin.outlinePoint = std::move(outlinePoint);
-    for (Skin::Chain &chain : out.skin.chains)
-    {
-        float best = INFINITY;
-        for (size_t k = 0; k < out.skin.restTriangles.size(); k++)
+        const std::vector<Vec2> &spine = shape.parts[limb.part].spine;
+        const Vec2 way = (spine[1] - spine[0]).normalized();
+        for (const SvgShape::Outline &o : shape.outlines)
         {
-            const std::array<Vec2, 3> &t = out.skin.restTriangles[k];
-            const float d = ((t[0] + t[1] + t[2]) * (1.0f / 3.0f) - chain.spine[0]).length();
-            if (d < best)
-            {
-                best = d;
-                chain.parent = static_cast<int>(k);
-            }
+            if (o.part != limb.part || !o.closed)
+                continue;
+            std::vector<Vec2> base = cutLoop(o.points, spine[0], way);
+            for (Vec2 &p : base)
+                p = p - middle;
+            const Triangulation cut = triangulate({base}, space.cellSize());
+            if (!cut.triangles.empty())
+                world.shapes()[shapeIndex].drawing.push_back({o.element, cut.points, cut.triangles, cut.loops});
         }
     }
     for (const SvgShape::Anchor &a : shape.anchors)
-        out.anchors.push_back({a.name, out.skin.bindPoint(a.at)});
+        out.anchors.push_back({a.name, a.at - middle});
     return out;
 }
 

@@ -9,8 +9,6 @@
 // timeline printed and its moments saved to a PNG (check.hpp).
 //
 //   mobius-check [scene.json] out.png
-//   mobius-check scene.json --skins   (the filled bodies' skins: Skin;
-//                                     runSkinCheck)
 //
 // Without a scene: tools/data/scenes/wormhole.json (the checks' own data,
 // found from the folder it starts in or beside the program). A scene's
@@ -33,14 +31,11 @@ int main(int argc, char **argv)
         return std::string("surfaces");
     };
 
-    bool skins = false;
     std::vector<std::string> files;
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
-        if (a == "--skins")
-            skins = true;
-        else if (a.rfind("--", 0) == 0)
+        if (a.rfind("--", 0) == 0)
         {
             fprintf(stderr, "unknown flag %s\n", a.c_str());
             return 1;
@@ -48,13 +43,11 @@ int main(int argc, char **argv)
         else
             files.push_back(a);
     }
-    if (skins && files.size() == 1)
-        return runSkinCheck(files[0], surfacesFor(files[0])) ? 0 : 1;
     if (files.size() == 1 || files.size() == 2)
     {
         const std::string scene = files.size() == 2 ? files[0] : defaultScene, png = files.back();
         return runCheck(scene, surfacesFor(scene), png) ? 0 : 1;
     }
-    fprintf(stderr, "usage: %s [scene.json] out.png | scene.json --skins\n", argv[0]);
+    fprintf(stderr, "usage: %s [scene.json] out.png\n", argv[0]);
     return 1;
 }

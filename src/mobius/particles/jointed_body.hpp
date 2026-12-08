@@ -1,6 +1,5 @@
 #pragma once
 #include "mobius/particles/particle_shapes.hpp"
-#include "mobius/particles/skin.hpp"
 #include "mobius/shapes/svg_shape.hpp"
 #include <string>
 #include <utility>
@@ -15,48 +14,43 @@ namespace mobius
 // ParticlePhysics::build, addLimb, PlayerModel::load), without what is its
 // game's (the head's core meeting the walls, walking, swimming, the hands).
 //
-// The rigid parts (every part without a spine, part 0 too): one body, a
-// lattice filling all their outlines (any of them: overlapping parts, as a
-// head and its eyes), its particles of category RIGID. A limb (a part with
-// a spine): a body of its own (never meeting itself), a particle at each
-// spine point, its radius its segment's (LIMB_THICKNESS of the nearest of
-// the part's outline beside the segment, at least MIN_LIMB_RADIUS), its
-// mass its segment's capsule's (the limb's density); distances between
-// neighbours, the root held fast to the rigid part's three particles
-// nearest it; at each joint an ideal angle (at the root between the rigid
-// particle farthest from it, for leverage, and the first segment), its
-// spring the limb's Hz (graded root to tip) on the turning inertia of the
+// The rigid parts (every part without a spine, part 0 too): one shape
+// (ParticleWorld::Shape, addShapeBody: a pose; its outline round all their
+// outlines, overlapping ones as one, as a head and its eyes), of category
+// RIGID, weighing what a lattice of `spacing` of the material would; its
+// drawing their outlines, a piece per drawn element (SvgShape::Outline::
+// element: the head's skin, each eye). A limb (a part with a spine): a body
+// of its own (never meeting itself), a particle at each spine point, its
+// radius its segment's (LIMB_THICKNESS of the nearest of the part's outline
+// beside the segment, at least MIN_LIMB_RADIUS), its mass its segment's
+// capsule's (the limb's density); distances between neighbours, the root
+// held at its point of the shape (ParticleWorld::addShapeJoint); at each
+// joint an ideal angle (at the root between the shape's corner farthest
+// from it, for leverage, and the first segment: addShapeAngle), its spring
+// the limb's Hz (graded root to tip) on the turning inertia of the
 // segments there (each about its middle, the two in series), damped at its
-// ratio, bending at most `bend` either way. Its base (its segments from
-// the root while each lies within BASE_GAP of the rigid outlines beyond
-// its radius) does not meet the rigid part (its root, held fast to it,
-// meets only the walls), nor does any other of its
-// particles that lies on one of the rigid part's at rest; two limbs that
-// lie on each other at rest (beyond their roots) never meet. One skin over it all (Skin:
-// the rigid parts bound in the lattice, each limb's along its chain, its
-// root turning with the lattice), and the anchors bound as points of it.
+// ratio, bending at most `bend` either way. Its base (its segments from the
+// root while each lies within BASE_GAP of the rigid outlines beyond its
+// radius) does not meet the rigid part (its root, held to it, meets only
+// the walls), nor does any other of its particles that lies on the shape
+// at rest; two limbs that lie on each other at rest (beyond their roots)
+// never meet.
 //
-// How it is numbered (docs/DESIGN.md, "Jointed bodies: what is numbered"),
-// from the drawing alone, kept so from now on: limbs[i] is the i-th part
-// with a spine of at least two points, in part order (Limb::part:
-// SvgShape::parts), and skin.chains[i] its chain; its particle k is spine
-// point k (root first), its segment k from particle k to k + 1, its angle
-// k the joint at particle k (0: the root's, against the rigid part).
-// anchors[i] is SvgShape::anchors[i]. skin.outlinePoint[o][k]: outline o's
-// point k (SvgShape::outlines) in the skin. Particle indices are the
-// world's; only their order within a limb is promised; the rigid part's
-// particles and triangles (and so the skin's other points, and their
-// indices) change with the spacing, the placing and the engine. Where the
-// rigid parts fill no lattice (none, or too small for the spacing: the one
-// thing above the spacing can change) the body is empty: no limbs, an
-// empty skin, no anchors.
+// How it is numbered, from the drawing alone, kept so from now on:
+// limbs[i] is the i-th part with a spine of at least two points, in part
+// order (Limb::part: SvgShape::parts); its particle k is spine point k
+// (root first), its segment k from particle k to k + 1, its angle k the
+// joint at particle k (0: the root's, against the shape). anchors[i] is
+// SvgShape::anchors[i], as a point of the shape (its offset in the shape's
+// frame: ParticleWorld::placeShapePoint). Where the rigid parts have no
+// area the body is empty: no shape, no limbs, no anchors.
 // ---------------------------------------------------------------------------
 struct JointedBody
 {
     static constexpr uint32_t RIGID = 1u << 30; // the rigid parts' particles' category
-    static constexpr float LIMB_THICKNESS = 0.75f, MIN_LIMB_RADIUS = 0.25f, BASE_GAP = 0.5f;
+    static constexpr float LIMB_THICKNESS = 0.75f, MIN_LIMB_RADIUS = 0.25f, BASE_GAP = 0.5f, SIMPLIFY = 0.05f;
 
-    ParticleFill rigid;
+    ParticleBody rigid; // its body and shape (ParticleBody::shape)
     struct Limb
     {
         int part = 0;
@@ -75,17 +69,16 @@ struct JointedBody
         float springDamping = 0.0f;
     };
     std::vector<Limb> limbs;
-    Skin skin;
-    std::vector<std::pair<std::string, Skin::Bind>> anchors;
+    std::vector<std::pair<std::string, Vec2>> anchors;
 
     // Every body it is made of: the rigid part's, then each limb's.
     std::vector<int> bodies() const;
 };
 
 // A jointed body of the drawing, laid out round centre (each point p of
-// the drawing at x p.x + y p.y in its chart, as addParticleFill), the rigid
-// parts' lattice spacing apart of the material given (and its skin's
-// triangles at most that).
+// the drawing at x p.x + y p.y in its chart, as addParticleFill), its
+// shape weighing a lattice of spacing of the material given, its outline
+// simplified to within SIMPLIFY of the spacing.
 JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgShape &shape, float spacing,
                            const ParticleMaterial &material, Vec2 x = {1.0f, 0.0f}, Vec2 y = {0.0f, 1.0f});
 

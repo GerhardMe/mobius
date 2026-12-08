@@ -1,4 +1,5 @@
 #include "mobius/particles/particle_shapes.hpp"
+#include "mobius/shapes/triangulate.hpp"
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -88,6 +89,8 @@ ParticleBody addParticleLattice(ParticleWorld &world, SpacePoint centre, Vec2 al
         addAnglesRound(world, body.particles[i], neighbours[i], m.angleCompliance);
     return body;
 }
+
+static float cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
 
 // Whether p lies inside the loops (even-odd: a crossing count of a ray along
 // +x).
@@ -586,6 +589,105 @@ ShapeArea shapeArea(const std::vector<std::vector<Vec2>> &loops)
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// unionLoops — see the header. Each loop's sides cut where they cross
+// another loop's (each crossing found once, the same point given to both),
+// the pieces whose middle lies inside no other loop kept, then chained end
+// to start into loops (a kept piece's end is the next one's start, exactly).
+// ---------------------------------------------------------------------------
+std::vector<std::vector<Vec2>> unionLoops(const std::vector<std::vector<Vec2>> &loops)
+{
+    std::vector<std::vector<Vec2>> ccw;
+    for (const std::vector<Vec2> &loop : loops)
+    {
+        if (loop.size() < 3)
+            continue;
+        float area2 = 0.0f;
+        for (size_t i = 0; i < loop.size(); i++)
+            area2 += cross(loop[i], loop[(i + 1) % loop.size()]);
+        ccw.push_back(loop);
+        if (area2 < 0.0f)
+            std::reverse(ccw.back().begin(), ccw.back().end());
+    }
+    // Per side (loop l, side i from corner i), its cuts: (along it, point).
+    std::vector<std::vector<std::vector<std::pair<float, Vec2>>>> cuts(ccw.size());
+    for (size_t l = 0; l < ccw.size(); l++)
+        cuts[l].resize(ccw[l].size());
+    bool crossed = false;
+    for (size_t l = 0; l < ccw.size(); l++)
+        for (size_t m = l + 1; m < ccw.size(); m++)
+            for (size_t i = 0; i < ccw[l].size(); i++)
+                for (size_t j = 0; j < ccw[m].size(); j++)
+                {
+                    const Vec2 a = ccw[l][i], b = ccw[l][(i + 1) % ccw[l].size()];
+                    const Vec2 c = ccw[m][j], d = ccw[m][(j + 1) % ccw[m].size()];
+                    const float den = cross(b - a, d - c);
+                    if (std::fabs(den) < 1e-12f)
+                        continue;
+                    const float t = cross(c - a, d - c) / den, u = cross(c - a, b - a) / den;
+                    if (t <= 0.0f || t >= 1.0f || u <= 0.0f || u >= 1.0f)
+                        continue;
+                    const Vec2 at = a + (b - a) * t;
+                    cuts[l][i].push_back({t, at});
+                    cuts[m][j].push_back({u, at});
+                    crossed = true;
+                }
+    if (!crossed)
+        return ccw;
+    // The pieces kept (start, end), and their loops' others to test against.
+    std::vector<std::pair<Vec2, Vec2>> pieces;
+    for (size_t l = 0; l < ccw.size(); l++)
+    {
+        std::vector<std::vector<Vec2>> others;
+        for (size_t m = 0; m < ccw.size(); m++)
+            if (m != l)
+                others.push_back(ccw[m]);
+        for (size_t i = 0; i < ccw[l].size(); i++)
+        {
+            std::vector<std::pair<float, Vec2>> &on = cuts[l][i];
+            std::sort(on.begin(), on.end(), [](const auto &p, const auto &q) { return p.first < q.first; });
+            std::vector<Vec2> along = {ccw[l][i]};
+            for (const auto &[t, p] : on)
+                along.push_back(p);
+            along.push_back(ccw[l][(i + 1) % ccw[l].size()]);
+            for (size_t k = 0; k + 1 < along.size(); k++)
+            {
+                const Vec2 middle = (along[k] + along[k + 1]) * 0.5f;
+                bool inside = false;
+                for (const std::vector<Vec2> &o : others)
+                    inside = inside || insideLoops(middle, {o});
+                if (!inside)
+                    pieces.push_back({along[k], along[k + 1]});
+            }
+        }
+    }
+    std::vector<std::vector<Vec2>> out;
+    std::vector<char> used(pieces.size(), 0);
+    for (size_t first = 0; first < pieces.size(); first++)
+    {
+        if (used[first])
+            continue;
+        std::vector<Vec2> loop;
+        size_t at = first;
+        while (!used[at])
+        {
+            used[at] = 1;
+            loop.push_back(pieces[at].first);
+            const Vec2 end = pieces[at].second;
+            size_t next = at;
+            for (size_t k = 0; k < pieces.size() && next == at; k++)
+                if (!used[k] && pieces[k].first.x == end.x && pieces[k].first.y == end.y)
+                    next = k;
+            if (next == at)
+                break; // back at its start (or an open end: kept as far as it goes)
+            at = next;
+        }
+        if (loop.size() >= 3)
+            out.push_back(loop);
+    }
+    return out;
+}
+
 float shapeMass(float area, float spacing, float particleMass)
 {
     return area * particleMass / (0.5f * std::sqrt(3.0f) * spacing * spacing); // a triangular lattice's share each
@@ -661,26 +763,42 @@ std::vector<Vec2> simplifyLoop(const std::vector<Vec2> &loop, float tolerance)
 // middle walked there from centre, the axis carried along.
 // ---------------------------------------------------------------------------
 ParticleBody addShapeBody(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
-                          float tolerance, float mass, const ParticleMaterial &m, Vec2 x, Vec2 y)
+                          float tolerance, float mass, const ParticleMaterial &m, Vec2 x, Vec2 y,
+                          const std::vector<int> &loopPiece, int body)
 {
     ParticleBody made;
-    made.body = world.addBody();
-    const ShapeArea drawn = shapeArea(loops);
-    // The outer loops, simplified, counter-clockwise, their corners set in.
-    std::vector<std::vector<Vec2>> outer;
+    made.body = body >= 0 ? body : world.addBody();
+    // The outer loops (each not wholly inside another), as one outline
+    // where they overlap; what lies inside them, holes, by the even-odd rule
+    // for its area.
+    std::vector<std::vector<Vec2>> outerDrawn, inner;
     for (size_t k = 0; k < loops.size(); k++)
     {
         if (loops[k].size() < 3)
             continue;
         bool inside = false;
         for (size_t o = 0; o < loops.size() && !inside; o++)
-            inside = o != k && loops[o].size() >= 3 && insideLoops(loops[k][0], {loops[o]});
-        if (inside)
-            continue;
-        std::vector<Vec2> loop = simplifyLoop(loops[k], tolerance);
+        {
+            if (o == k || loops[o].size() < 3)
+                continue;
+            inside = true;
+            for (const Vec2 p : loops[k])
+                inside = inside && insideLoops(p, {loops[o]});
+        }
+        (inside ? inner : outerDrawn).push_back(loops[k]);
+    }
+    const std::vector<std::vector<Vec2>> merged = unionLoops(outerDrawn);
+    std::vector<std::vector<Vec2>> areaLoops = merged;
+    areaLoops.insert(areaLoops.end(), inner.begin(), inner.end());
+    const ShapeArea drawn = shapeArea(areaLoops);
+    // The outer loops, simplified, counter-clockwise, their corners set in.
+    std::vector<std::vector<Vec2>> outer;
+    for (const std::vector<Vec2> &mergedLoop : merged)
+    {
+        std::vector<Vec2> loop = simplifyLoop(mergedLoop, tolerance);
         float area2 = 0.0f;
         for (size_t i = 0; i < loop.size(); i++)
-            area2 += loop[i].x * loop[(i + 1) % loop.size()].y - loop[(i + 1) % loop.size()].x * loop[i].y;
+            area2 += cross(loop[i], loop[(i + 1) % loop.size()]);
         if (area2 < 0.0f)
             std::reverse(loop.begin(), loop.end());
         std::vector<Vec2> in(loop.size());
@@ -717,6 +835,30 @@ ParticleBody addShapeBody(ParticleWorld &world, SpacePoint centre, const std::ve
     shape.radius = m.radius;
     shape.drag = m.drag;
     shape.body = made.body;
+    // Its drawing: the loops as drawn, by piece, each piece's cut into
+    // triangles of at most a cell.
+    std::vector<int> pieces;
+    for (size_t k = 0; k < loops.size(); k++)
+    {
+        const int piece = k < loopPiece.size() ? loopPiece[k] : 0;
+        if (std::find(pieces.begin(), pieces.end(), piece) == pieces.end())
+            pieces.push_back(piece);
+    }
+    for (const int piece : pieces)
+    {
+        std::vector<std::vector<Vec2>> its;
+        for (size_t k = 0; k < loops.size(); k++)
+            if ((k < loopPiece.size() ? loopPiece[k] : 0) == piece)
+            {
+                its.emplace_back();
+                for (const Vec2 p : loops[k])
+                    its.back().push_back(p - c);
+            }
+        const Triangulation cut = triangulate(its, world.space.cellSize());
+        if (cut.triangles.empty())
+            continue;
+        shape.drawing.push_back({piece, cut.points, cut.triangles, cut.loops});
+    }
     made.shape = world.addShape(shape);
     return made;
 }
@@ -788,6 +930,14 @@ void setParticleBodyVelocity(ParticleWorld &world, const ParticleBody &body, Spa
         ParticleWorld::Particle &p = world.particles()[i];
         p.velocity = world.space.carried(from, p.at, v);
     }
+}
+
+void setShapeVelocity(ParticleWorld &world, int shape, SpacePoint centre, Vec2 v, Vec2 x, Vec2 y)
+{
+    ParticleWorld::Shape &s = world.shapes()[shape];
+    const Vec2 middle = s.origin * -1.0f;
+    world.space.move(centre, x * middle.x + y * middle.y, &v);
+    s.velocity = v;
 }
 
 } // namespace mobius

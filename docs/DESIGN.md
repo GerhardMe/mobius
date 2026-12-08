@@ -126,6 +126,21 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`):
   most (each corner seen from there, the sides straight in its chart).
   Candidates: the shapes against every particle and shape by their 3D
   distance within reach, once a step.
+- **Joined to particles** (`addShapeJoint`, `addShapeAngle`: a limb's root
+  held at a point of a head, and its root joint's angle against the
+  shape's far corner): XPBD constraints with one end a point of the shape,
+  its weight there along the gradient (|g|² (1/M + (r × ĝ)² / I)), moved
+  as a contact moves it and its velocity and spin changed by the move over
+  the substep's time (as a particle's correction). The point is placed
+  each substep from where it lay last. A shape and what holds to it are one
+  island for the threads. They never break.
+- **Overlapping outlines are one** (`unionLoops`): a head and its eyes,
+  each drawn as its own loop, meet things as the outline round them all
+  (each loop's sides cut where they cross, the pieces inside no other
+  loop kept and chained). Their mass and inertia are the union's.
+- **Its drawing** (`Shape::drawing`): the loops as drawn, by piece (a
+  drawing's element: the head's skin, each eye), each cut into triangles
+  of at most a cell, for a host to draw; the physics never reads it.
 - **Placing a corner smoothly.** A walk along the arm is exact but not
   continuous: a mesh's curvature sits at its vertices, so a walk passing
   a vertex on one side lands apart from one on the other, and a square of
@@ -258,16 +273,33 @@ and islands on threads took the physics from 9.9 to 4.7 ms a frame.
 ## Drawing the bodies (`draw/`)
 
 - `meshBodies` makes the bodies' triangles into one vertex buffer the host
-  draws, laid out by layer (`BodyLook`), the solid skins' and shapes' shape
-  samples last.
-- **A shape** is drawn as it meets things: its outline's inside cut into
+  draws, laid out by layer (`BodyLook`), the solid bodies' shape samples
+  last.
+- **Solid** (a body's node colour of alpha 0): a body of particles as a
+  disc of each particle's radius and a band along each distance as wide
+  as its ends (a lattice filled, a limb tapering, a circle one disc, what
+  broke off apart; a lattice's edge follows its particles, so a triangular
+  lattice's sides are a little wavy); a shape as its drawing, each piece
+  its own shape number (`BodyLook::pieceShapes`), each a layer nearer than
+  the one before (eyes over a head). Each corner is lit by the surface's
+  smooth normal at its own point (the flat normal of the triangle under
+  each particle made a body patchy over a curve, jumping as a particle
+  crossed into another triangle). A body's particles may be drawn wider
+  than they collide (`BodyLook::solidScale`: a limb as wide as its
+  drawing). No skins: drawings bound to particles
+  (`Skin`, taken out 2026-12-08) bent a body's drawing with its lattice;
+  what is rigid is a shape now, and is drawn as drawn.
+- **As its network** (debug) a shape is its drawing see-through: each
+  piece filled at `DEBUG_FILL` (what lies under it shows: a head under its
+  eyes) and outlined in its colour (`BodyLook::pieceColours`).
+- **A shape** was drawn as it meets things (until 2026-12-08): its outline's inside cut into
   pieces no wider than a cell (`triangulate`'s longest side), a band of its
   radius along its outline (split as finely) and a round fan at each
   corner, every point walked from its middle as its corners are, so it
   bends over the hump with the surface. As its network: in the halos'
   shade, its outline in the line colour, a wider rim under it if
-  selected; solid: as one shape's samples (its node colour's red and
-  green), lit as the surface under its middle. Close up over the hump's
+  selected; solid: its drawing (above), lit as the surface under its
+  middle. Close up over the hump's
   crest, of 3,640 points of a triangle of 60 (corners, side middles and
   middles of its triangles) none lies more than 0.025 units under the
   surface (its band's diagonals, laid flat across it).
@@ -332,9 +364,14 @@ keeps its triangles (to outline it when selected, to freeze it).
 - A hollow loop (its solid outside it) is not filled: round a wormhole's
   throat a loop encloses no one side.
 - Laying is slow (the log map: ~23 s for the wormhole scene's nine
-  objects), so it is cached on disk by a hash of all its inputs; raise
-  `LAYING_VERSION` in `laid_cache.cpp` whenever laying changes what it
-  makes.
+  objects), so it is cached on disk by a hash of all its inputs: the
+  scene's text of what is laid (surface, scale, map, objects, frozen shape
+  bodies; not its other bodies, so editing them keeps the file), the mesh
+  and the drawings; raise `LAYING_VERSION` in `laid_cache.cpp` whenever
+  laying changes what it makes. Text, not the points worked out from it: a
+  hash of the turned points differed between the native build (which lays
+  the demo's files) and the web's (its maths library rounds otherwise), and
+  the browser laid every object again (the ruins, ~70 s).
 - **`fillRegion`** fills with the log map, measures the fill on the surface
   against the loop's drawn area, and where it is off by more than a tenth,
   or the loop crosses itself in the chart, fills again by unfolding the
@@ -351,14 +388,25 @@ keeps its triangles (to outline it when selected, to freeze it).
 - Before ear clipping, a loop's points on straight runs and doubled points
   are dropped (they made corners of no area, and clipping found no ear).
 
-## Jointed bodies: what is numbered (`shapes/svg_shape`, `particles/skin`, `particles/jointed_body`)
+## Jointed bodies (`shapes/svg_shape`, `particles/jointed_body`)
+
+The creature as Displaced has it: its head and eyes one rigid shape (their
+outlines' union; the drawing's pieces, skin and eyes, kept for the host to
+colour), its arms and tentacles chains of particles, each root held at its
+point of the shape (`addShapeJoint`) and its first joint's angle against
+the shape (`addShapeAngle`, the shape's corner farthest from the root its
+leverage). Each limb's base (its outline in front of its spine's root,
+lying along the head in the drawing) is drawn with the shape, in the
+limb's element, so the limb grows out of the head. Was a lattice of
+particles filling the head and eyes (42 of the
+creature's 122 particles) with a skin over it all; now 84 particles and a
+shape, 1.70 ms a frame against 2.36 (creature.json), moving as it did
+(its middle 0.6 units off after 8 s of sliding to rest).
 
 A game binds its own things to a jointed body (its edges, eyes and limbs by
 name), so how its parts are numbered is promised, and depends only on the
 SVG file: not on the world, the spacing, the placing or a mirrored frame
-(load's rotation and scale move the points, not the numbers). One
-exception, the spacing: rigid parts too small to fill a lattice at that
-spacing leave the body empty (below).
+(load's rotation and scale move the points, not the numbers).
 
 - **Parts:** `SvgShape::parts[0]` is "no part", then the `data-part` groups
   from 1, in document order, depth first; an outline is its nearest
@@ -370,36 +418,19 @@ spacing leave the body empty (below).
   giving no outline counted too (a title, style or text counts nothing).
   Points as written (turned and scaled), never resampled: a point within
   1e-4 of the one before dropped, a closed outline's last dropped where it
-  lies on its first; so outline point k is the file's point k.
+  lies on its first; so outline point k is the file's point k. A shape's
+  drawing's pieces carry their element (`Shape::Piece::piece`).
 - **Limbs:** `JointedBody::limbs[i]` is the i-th part with a spine of at
-  least two points, in part order; `Skin::chains[i]` its chain; particle k
-  spine point k (root first), segment k from k to k + 1, angle k the joint
-  at particle k (0 the root's). Where the rigid parts fill no lattice the
-  body is empty: no limbs, an empty skin, no anchors.
+  least two points, in part order; particle k spine point k (root first),
+  segment k from k to k + 1, angle k the joint at particle k (0 the root's,
+  against the shape). Where the rigid parts have no area the body is
+  empty: no shape, no limbs, no anchors.
 - **Anchors:** in document order; `SvgShape::anchor(name)` finds the first
   of a name (names are not checked unique); `JointedBody::anchors[i]` is
-  `SvgShape::anchors[i]`.
-- **Outlines in the skin:** `Skin::outlinePoint[o][k]` is the point of the
-  skin (`drawing.points`, `binds`) that outline o's point k became; -1 for
-  an open outline, one triangulate leaves out, or a part with nothing to
-  bind to. Points added splitting sides come after their part's and have
-  no entry; the indices change with the spacing, so a game reads the map,
-  never keeps an index from another build.
-- **A game's own points** bind as the skin's do: `bindToChain(c, p)` for a
-  limb's (chain c is limb c), `bindPoint(p)` for the rest (on a side or
-  corner several triangles share, both take the first in the body's
-  order).
+  `SvgShape::anchors[i]`, as an offset in the shape's frame (placed where
+  it is now by `placeShapePoint`).
 - Particle indices are the world's; only their order within a limb is
-  promised. The rigid lattice's particles and triangles (and the skin's
-  points over it) may change with the engine; the parts, limbs, chains,
-  anchors, outline points and the outline-to-skin map will not.
-- **Posed,** a point also gives the skin's turn there (`posePoint` with a
-  `SkinTurn`: the drawing's x axis in the posed point's chart, and its
-  hand), so a game can turn an edge's normals and texture frame with the
-  skin: on a chain the curve's tangent against its rest tangent at the
-  same place (the fold guard moves points, it does not turn them), in a
-  triangle that triangle's rotation from rest (its stretch left out),
-  carried along the walk into the posed point's chart.
+  promised.
 
 ## Lessons of the surface and the physics
 

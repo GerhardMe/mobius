@@ -68,7 +68,10 @@ public:
     // would slow it (one spring alone is a pin: let go of the pointer's
     // pull, the shape spun on round it); whole: steady (dragged without
     // turning, let go where it was put). A shape never breaks: no easing.
-    void startOnShape(ParticleWorld &world, int shape, Vec2 offset, SpacePoint target, bool whole);
+    // together: as start's (a jointed body's shape and limbs, moving while
+    // paused).
+    void startOnShape(ParticleWorld &world, int shape, Vec2 offset, SpacePoint target, bool whole,
+                      const std::vector<int> &together = {});
     // Pulls towards a new point.
     void aim(ParticleWorld &world, SpacePoint target);
     // Once a frame: the pull eased to what the grip's joins bear (above).

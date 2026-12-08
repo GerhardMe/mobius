@@ -308,6 +308,103 @@ void ParticleWorld::impulseAt(const Hold &h, Vec2 n, float impulse)
 }
 
 // ---------------------------------------------------------------------------
+// constraintPoint, shiftAt — see the header.
+// ---------------------------------------------------------------------------
+ParticleWorld::ShapePoint ParticleWorld::constraintPoint(Constraint &c) const
+{
+    const ShapePoint at = placeShapePoint(shapeBodies[c.c], c.offset, &c.target);
+    c.target = at.at;
+    return at;
+}
+
+void ParticleWorld::shiftAt(const Hold &h, Vec2 n, float lambda)
+{
+    pushAt(h, n, lambda);
+    impulseAt(h, n, lambda / substepTime);
+}
+
+// ---------------------------------------------------------------------------
+// solveShapeJoint — XPBD for the particle at its point of the shape (rest
+// 0): C its distance from it, n the way there; Δλ = C / (w_p + w_s + α / h²),
+// w_s the shape's weight at the point along n (1/M + (r × n)² / I); the
+// particle moved w_p Δλ along n, the point w_s Δλ back.
+// ---------------------------------------------------------------------------
+void ParticleWorld::solveShapeJoint(Constraint &c, float h)
+{
+    Particle &p = points[c.a];
+    if (shapeBodies[c.c].gone)
+        return;
+    const ShapePoint at = constraintPoint(c);
+    Vec2 turn;
+    const Vec2 d = towards(p.at, at.at, turn, c.link[0]);
+    const float length = d.length();
+    if (length < 1e-6f)
+        return;
+    const Vec2 n = d * (1.0f / length), nAt = turnBy(n, turn, p.at.cell == at.at.cell);
+    const Hold hold = {c.c, at.arm, at.turn};
+    const float wp = p.inverseMass, denominator = wp + weightAt(hold, nAt) + c.compliance / (h * h);
+    if (denominator <= 0.0f)
+        return;
+    const float lambda = length / denominator;
+    shift(p, n * (wp * lambda));
+    shiftAt(hold, nAt * -1.0f, lambda);
+}
+
+// ---------------------------------------------------------------------------
+// solveShapeAngle — solveAngle's with its i a point of the shape: its
+// weight along its gradient g the shape's there (|g|² (1/M + (r × ĝ)² / I)),
+// moved by it as a rigid body's point (shiftAt), its velocity the shape's
+// there.
+// ---------------------------------------------------------------------------
+void ParticleWorld::solveShapeAngle(Constraint &c, float h)
+{
+    Particle &pj = points[c.b], &pk = points[c.a];
+    if (shapeBodies[c.c].gone)
+        return;
+    const ShapePoint at = constraintPoint(c);
+    const Hold hold = {c.c, at.arm, at.turn};
+    Vec2 toI, toK;
+    const bool sameI = at.at.cell == pj.at.cell, sameK = pk.at.cell == pj.at.cell;
+    const Vec2 u = towards(pj.at, at.at, toI, c.link[0]), w = towards(pj.at, pk.at, toK, c.link[1]);
+    const float uu = u.lengthSq(), ww = w.lengthSq();
+    if (uu < 1e-10f || ww < 1e-10f)
+        return;
+    constexpr float PI = static_cast<float>(M_PI);
+    float turn = std::atan2(cross(u, w), u.dot(w)) - c.last;
+    turn -= turn > PI ? 2.0f * PI : turn < -PI ? -2.0f * PI : 0.0f;
+    c.last += turn;
+    const float error = c.last - c.rest;
+    const Vec2 gi = perp(u) * (-1.0f / uu), gk = perp(w) * (1.0f / ww), gj = (gi + gk) * -1.0f;
+    const float gl = gi.length();
+    const Vec2 way = gl > 0.0f ? turnBy(gi * (1.0f / gl), toI, sameI) : Vec2{0.0f, 0.0f};
+    const float wi = gl > 0.0f ? weightAt(hold, way) * gl * gl : 0.0f;
+    const float wj = pj.inverseMass, wk = pk.inverseMass;
+    const float stiff = wi + wj * gj.lengthSq() + wk * gk.lengthSq(), alpha = c.compliance / (h * h);
+    if (stiff + alpha <= 0.0f)
+        return;
+    float lambda;
+    if (c.damping > 0.0f && c.compliance > 0.0f)
+    {
+        const float rate = gi.dot(turnBack(velocityAt(hold), toI, sameI)) + gj.dot(pj.velocity) +
+                           gk.dot(turnBack(pk.velocity, toK, sameK));
+        const float gamma = c.compliance * c.damping / h;
+        lambda = -(error + gamma * h * rate) / ((1.0f + gamma) * stiff + alpha);
+    }
+    else
+        lambda = -error / (stiff + alpha);
+    if (c.limit > 0.0f && stiff > 0.0f)
+    {
+        const float turned = c.last + lambda * stiff - c.shape;
+        const float over = turned > c.limit ? turned - c.limit : turned < -c.limit ? turned + c.limit : 0.0f;
+        lambda -= over / stiff;
+    }
+    if (gl > 0.0f)
+        shiftAt(hold, way, lambda * gl);
+    shift(pk, turnBy(gk * (wk * lambda), toK, sameK));
+    shift(pj, gj * (wj * lambda));
+}
+
+// ---------------------------------------------------------------------------
 // meetsShape, shapesMeet — see the header.
 // ---------------------------------------------------------------------------
 bool ParticleWorld::meetsShape(int shape, const Particle &p) const

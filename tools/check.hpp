@@ -9,11 +9,4 @@
 // (a column per moment). False if the scene does not load or the PNG cannot
 // be written.
 // ---------------------------------------------------------------------------
-// runSkinCheck (mobius-check --skins): the scene's bodies' skins
-// (Skin): per body its drawing's points, triangles and loops; at the
-// start, how far its points lie from where the drawing laid at the body's
-// place puts them; at each moment, its triangles' sides' stretch (3D over
-// drawn; worst and mean) and how many have turned over.
-bool runSkinCheck(const std::string &scenePath, const std::string &surfacesDir);
-
 bool runCheck(const std::string &scenePath, const std::string &surfacesDir, const std::string &pngPath);

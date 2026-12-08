@@ -88,7 +88,8 @@ void Grab::start(ParticleWorld &world, int particle, SpacePoint target, bool who
 // ---------------------------------------------------------------------------
 // startOnShape — see the header.
 // ---------------------------------------------------------------------------
-void Grab::startOnShape(ParticleWorld &world, int shape, Vec2 offset, SpacePoint target, bool wholeBody)
+void Grab::startOnShape(ParticleWorld &world, int shape, Vec2 offset, SpacePoint target, bool wholeBody,
+                        const std::vector<int> &together)
 {
     release(world, false);
     const std::vector<ParticleWorld::Shape> &shapes = std::as_const(world).shapes();
@@ -96,7 +97,7 @@ void Grab::startOnShape(ParticleWorld &world, int shape, Vec2 offset, SpacePoint
         return;
     heldShape = shape;
     body = shapes[shape].body;
-    bodies = {body};
+    bodies = together.empty() ? std::vector<int>{body} : together;
     whole = wholeBody;
     const float mass = 1.0f / shapes[shape].inverseMass;
     ParticleWorld::Spring s = springFor(-1, target, mass);

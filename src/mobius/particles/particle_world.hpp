@@ -2,6 +2,7 @@
 #include "mobius/particles/particle_space.hpp"
 #include "mobius/core/thread_pool.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <vector>
@@ -35,6 +36,12 @@ namespace mobius
 //             keeps a shape's corners and a chain's bends (a muscle is a
 //             changed rest angle, setAngle)
 //   pin       a particle held to a point of the space
+//   shape joint  a particle held to a point of a shape (a limb's root to
+//             a head): the pull moves the particle and moves and turns the
+//             shape by where the point lies
+//   shape angle  an angle at particle j from a point of a shape to its
+//             neighbour k (a limb's root joint, the shape its leverage),
+//             the shape turned and moved back as the particles are
 // Constraints can be removed (a grip let go), their slots reused.
 //
 // Rigid on a surface is nearly rigid: a distance's or an angle's compliance
@@ -168,6 +175,13 @@ public:
     // was made (its shape) whatever its rest says (0: none; a hard stop).
     int addAngle(int i, int j, int k, float compliance, float damping = 0.0f, float limit = 0.0f);
     int addPin(int a, SpacePoint target, float compliance);
+    // A particle held at the point of a shape where it lies now (rest 0;
+    // see above), and an angle at particle j from the point of a shape at
+    // offset (its frame) to particle k, its rest, damping and limit as an
+    // angle's. Neither breaks.
+    int addShapeJoint(int particle, int shape, float compliance);
+    int addShapeAngle(int shape, Vec2 offset, int j, int k, float compliance, float damping = 0.0f,
+                      float limit = 0.0f);
     // A shape (see above): its middle (`at`, its drawing's middle of mass)
     // and its drawing's x axis there (a unit vector in at's chart; its y
     // axis the x turned a quarter counter-clockwise, or clockwise where
@@ -194,6 +208,19 @@ public:
         // Where the drawing's own origin lies, in the same frame (to say
         // where a moved shape's drawing starts: Scene::placedSpec).
         Vec2 origin = {0.0f, 0.0f};
+        // Its drawing, for a host to draw it by (the physics does not read
+        // it): its pieces in the order drawn (a drawing's elements: a head,
+        // then its eyes), each its number (the host's to colour) and its
+        // area cut into triangles (in the same frame, each side at most a
+        // cell, so it bends with the surface), and its outlines.
+        struct Piece
+        {
+            int piece = 0;
+            std::vector<Vec2> points;
+            std::vector<std::array<int, 3>> triangles;
+            std::vector<std::vector<int>> loops; // its outlines (points' indices)
+        };
+        std::vector<Piece> drawing;
     };
     // Its index.
     int addShape(const Shape &shape);
@@ -393,15 +420,17 @@ public:
         None, // removed
         Distance,
         Angle,
-        Pin
+        Pin,
+        ShapeJoint, // a: the particle; c: the shape
+        ShapeAngle  // a: k, b: j; c: the shape (its point: offset)
     };
     struct Constraint
     {
         Kind kind;
-        int a, b, c;         // distance: a, b; angle: i (a), j (b), k (c); pin: a
+        int a, b, c;         // distance: a, b; angle: i (a), j (b), k (c); pin: a; shape kinds: see Kind
         float rest;          // distance or angle
         float compliance;
-        SpacePoint target;   // pin
+        SpacePoint target;   // pin; a shape kind's point where it lay last
         // An angle's last measure, unwrapped: the angle followed through
         // ±π (squashed past a half turn it still reads as far off, and is
         // pushed back, rather than wrapping round to a shape turned inside
@@ -419,6 +448,7 @@ public:
         // (distance: b's in a's; angle: i's and k's in j's), kept between
         // substeps (see ChartLink).
         ChartLink link[2] = {};
+        Vec2 offset = {0.0f, 0.0f}; // a shape kind's point, in the shape's frame
     };
     // A body's breaking (setBreaking).
     struct Breaking
@@ -627,6 +657,8 @@ private:
     void solveDistance(Constraint &c, float h);
     void solveAngle(Constraint &c, float h);
     void solvePin(const Constraint &c, float h);
+    void solveShapeJoint(Constraint &c, float h);
+    void solveShapeAngle(Constraint &c, float h);
     // The step's walls and pairs (see Nearby), for a step of h seconds.
     void gatherNearby(float h);
     // Per body, whether its joins are not being judged (markStacked): its
@@ -658,6 +690,12 @@ private:
     Vec2 velocityAt(const Hold &h) const;
     void pushAt(const Hold &h, Vec2 n, float lambda);
     void impulseAt(const Hold &h, Vec2 n, float impulse);
+    // A shape's point placed for a shape kind (from where it lay last),
+    // and a correction there: the point moved by its weight × lambda along
+    // n (its chart), the shape's velocity and spin changed by it over the
+    // substep's time (as shift's for a particle).
+    ShapePoint constraintPoint(Constraint &c) const;
+    void shiftAt(const Hold &h, Vec2 n, float lambda);
     // The shapes' contacts: each corner against the walls, each side
     // against the walls' corners, the particles and the other shapes
     // against their outlines.
