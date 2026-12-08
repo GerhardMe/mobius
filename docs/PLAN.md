@@ -42,18 +42,17 @@ the agent writes its plan here, then stops.
 | Step | Who | Ask first | Needs first |
 | --- | --- | --- | --- |
 | ~~T1. `tools/compare.sh`~~ (done) | Simple | no | — |
+| ~~S1. Skins on the GPU, sent once~~ (done, then dropped with the GPU) | Simple | no | T1 |
+| R1. The demo off the GPU's physics | Opus | yes: commits in the demo | — |
+| R2. The GPU taken out of Mobius | Opus | no (decided) | R1 |
+| R3. The docs and the dev shell after it | Simple | no | R2 |
 | T2. Numbers that pass or fail 12 | Opus | yes: the user approves the numbers | T1 |
-| G1. The `JOINS_BIG` scene | Simple | no | T1 |
-| G2. The stacked creature on the GPU | Opus | yes, before changing the solver | T1 |
-| ~~S1. Skins on the GPU, sent once~~ (done) | Simple | no | T1 |
-| S2. Reads on WebGPU lag | Opus | yes, before changing the device | — |
 | 12a. The pose on the CPU | Opus | yes | T2 |
 | 12c. Contacts with particles and walls | Opus | yes | 12a |
 | 12d. Shapes meeting shapes | Opus | yes | 12c |
 | 12b. Drawn on the surface | Simple, Opus reviews | no | 12a (by order, after 12d) |
-| 12f. On the GPU | Simple, Opus reviews | yes (large) | 12b, 12d, G2 |
 
-T1 and S1 are done; G1 stopped (2026-12-07), its notes on the branch `night/g1-joins-big-stopped`.
+G1, G2 and S2 dropped with the GPU's physics (below); G1's stopped work stays on its branch `night/g1-joins-big-stopped`, not to be merged.
 
 **T1. `tools/compare.sh`.** Checks that a change keeps behaviour, without
 the hand steps under "Checks" above. `tools/compare.sh [base] [flags]`:
@@ -140,29 +139,46 @@ from a drawing, a circle; and jointed bodies made of them.
   distances (`addParticleShape`, `"structure": "shape"` in a scene). 12a
   replaces the latter, and takes `addEdge` out with it.
 
-## Before 12: the GPU agreeing with the CPU
+## Off the GPU: the physics on the CPU only — decided (2026-12-08, with the user)
 
-12f leans on the GPU's solver doing what the CPU's does, so this first:
+Why: every physics change was made three times (the CPU, GLSL, WGSL) and
+checked three times, and most open work was keeping the GPU agreeing with
+the CPU, not new physics. Nothing needs it: Displaced steps its creature
+and bodies on the CPU (0.98 ms a frame) and never made a `GpuPhysics`;
+Saddle has its own copy; only the demo and `mobius-check` use it. The old
+measurements (`git show 09e11d9:docs/PLAN.md`, steps 2, 3, 5, 11): the CPU
+(laptop i7, 8 threads) hump 3.0 ms a frame, break 4.6, drift 18.6, 33 ms
+at 1,764 particles; the Intel UHD 620's GPU a near flat 11–25 ms a step;
+the RTX 2080 ahead on busy scenes (break about 6 ms, creatures 168 fps
+against 40). Every scene here (42–864 particles) and Displaced's are the
+CPU's. The web stays: the CPU's physics runs there as WebAssembly, within
+about a sixth of native. Many cheap particles (Displaced's fog) would be a
+kind of their own on the CPU (pushed by bodies, not meeting each other),
+not full physics particles: planned when wanted.
 
-- **G2. A soft creature stacked on the GPU** (creature.json's, every particle
-  at its middle) opens out to a spread of 693 against the CPU's 218, its
-  strain thousands of per cent, unbroken: the GPU does not pull it back
-  into shape as the CPU does (its far joins, solved by the 3D offset, may
-  be why). The rigid one agrees (133 and 136). And the bodies' marks go
-  back to none when the bodies change (a break anywhere): only a body
-  easing out (a tenth to a fifth) loses its hysteresis for a step.
-  Report what causes it (and why the rigid one agrees) before changing
-  the solver.
-- **G1. `JOINS_BIG` never run:** the joins of a batch too big for shared
-  memory are reached by no scene, so unchecked (on WebGPU above all). Add
-  a scene in `tools/data/scenes/` that reaches it (a body or batch over
-  the shared-memory limit: read `gpu_physics.cpp` for the size) and
-  confirm it is reached (a temporary print, removed before committing).
-  Checked: it runs on `--gpu` and in `tools/web-check.sh` without errors,
-  and its timeline on the GPU is near the CPU's (the middles within a few
-  units over 10 s; write the numbers here). If the GPU and the CPU part
-  far, stop and write it down here: that is a bug for Opus, not to be
-  fixed overnight.
+- **R1. The demo off the GPU's physics** (`~/workspaces/mobius-demo`,
+  its commits approved first): the physics always on the CPU; the bodies
+  drawn from `meshBodies` on WebGPU as on WebGL2 (view.cpp already falls
+  back to it); `PhysicsChoice`, `setGpu`, `GpuPhysics` and the waits for
+  it gone, and JSPI if only the GPU needed it (then one build for every
+  browser, Safari's too). Checked: `tools/shot.sh` with `PHYSICS=cpu`
+  before and after, the scenes the same (creatures, break, shapes;
+  solid and not); the demo built against the tree of R2.
+- **R2. The GPU taken out of Mobius.** Gone: `gpu/gl*`, `gpu_device`,
+  `gpu_physics`, `physics_choice`, `webgpu_*`; the check's
+  `gpu_context`, `webgpu_context` and its flags (`--gpu`, `--webgpu`,
+  `--profile`, `--no-wait`, `--late-reads`); `tools/web-check.sh`;
+  `ParticleWorld::Gpu` and what serves it (`setGpu`, `gpuCurrent`, the
+  changed flags, the late reads, what is kept "not fetched"). Kept and
+  moved out of `gpu/` (to `draw/`): `BodyDrawer::Look` and `meshBodies`.
+  The Makefile without `WEBGPU`, SDL2 and wgpu-native. Checked:
+  `tools/compare.sh` on the CPU, every scene `same` (nothing the CPU
+  steps changes); `make wasm` and its check in Node, the same as before.
+- **R3. After it:** README, DESIGN.md (its GPU sections to a paragraph:
+  why there is none, and the web's lessons that still hold), AGENTS.md,
+  the flake (libGL, SDL2, wgpu-native out; emdawnwebgpu kept while the
+  demo takes its dev shell from here). Displaced pins an older Mobius and
+  builds it with `WEBGPU=0`: told what changed when it updates.
 
 ## Shapes as rigid bodies: a pose, the drawing walked from it (12) — planned (2026-12-06)
 
@@ -241,12 +257,9 @@ picture of the placed points is enough.
   crossing. Checked: a square dropped onto a triangle's side, two planks
   crossed at speed, the pile of squares.
 - **12b. Drawn on the surface.** The drawing in cell-sized pieces placed
-  by the pose (WebGPU, WebGL2, OpenGL as the skins are now). Checked:
+  by the pose (`meshBodies`, as the skins are now). Checked:
   close up over the hump, nothing through the surface; far, filled and
   outlined as now.
-- **12f. On the GPU** (was 10d): one pose per shape, its points walked in
-  the shaders, its contacts in the solver's. Checked: the timelines on the
-  CPU and the GPU together; no frame waits.
 
 ## Side jobs
 
@@ -290,11 +303,6 @@ base/base 0, new/new 41, base/new 0 and 41 pixels. A temporary print (removed) i
 the demo's break scene over 4 s: the skin sent once (48929 words) in 180
 frames and more, through the first breaks; before, every frame.
 
-- **S2. Reads on WebGPU lag two or three frames** (the step before's copy,
-  back late): a held body's pull drawn from where it was; find why a
-  mapping takes that long, and shorten it. Report the cause before
-  changing `WebGpuDevice`.
-
 ## Parked
 
 Not to be worked on until there is a reason; kept so the reason is
@@ -306,26 +314,14 @@ recognised when it comes.
   decide with the user when a real scene meets it.
 - **Jointed bodies of shapes** (was 12g): the creature's
   head one shape, its limbs chains as now, a limb's root held at a point
-  of the pose. After 12f.
+  of the pose. After 12d.
 - **The fill and outline pass in Mobius.** It is the demo's (each pixel's
   shape, then filled or outlined by its neighbours); when a second user
   needs it, Mobius gives it (shader text for WebGPU and
   WebGL2, or a pass of its own).
-- **Speed, measured once on a quiet machine.** The GPU's step on the
-  Intel was seen at 73–111 ms on break.json against 11–25 before (the
-  demo's dev server, headless, the machine busy: not a measurement), and
-  WebGPU 20–30% slower than OpenGL natively (the joins two thirds of it
-  on the Intel; suspects: WGSL zero-fills every local array, the walls'
-  search has two of 64, and what is atomic in WGSL is read atomically
-  everywhere). Natively OpenGL is there, so this matters only if the web
-  is found slow.
-- **The web's reach.** WebGPU without waiting (Safari's, so every iPhone
-  browser's: no JSPI, so no GPU physics there):
-  the setup and the readbacks asynchronous, then one build for all
-  browsers. The physics in a worker (the page's thread waits on the
-  thread pool). A build without threads (every object, the libraries
-  too, without `-pthread`), and the library's interface to JavaScript.
-  Taken up when iPhones become a goal.
+- **Faster physics on the CPU**, when a scene needs it: a fast path on
+  flat patches (Displaced: about twice its old flat space), the physics on
+  a worker in the browser.
 
-Dropped: ranking the CPU and the GPU where both hold the display's rate
-(`PhysicsChoice`: they tie, the CPU is kept, nothing wrong).
+Dropped: everything on the GPU's physics (G1, G2, S2, 12f, its speed,
+WebGPU without waiting), with it (2026-12-08).
