@@ -109,10 +109,11 @@ struct BodyVertex
 // meshBodies — the bodies' triangles, for a host's map view to draw from
 // one vertex buffer (BodyLook: each selected body's outline and filled
 // triangles, every halo, every join as a ribbon going to blood as it nears
-// breaking, every core going to blood with its worst angle; discs' rims
-// and ribbons' middles walked out along the surface, lifted towards the
-// camera; bodies drawn solid: their skins' shape samples, last). Into out
-// (cleared first).
+// breaking, every core going to blood with its worst angle; the shapes in
+// their halo shade with their outline, in pieces walked from their middle;
+// discs' rims and ribbons' middles walked out along the surface, lifted
+// towards the camera; bodies drawn solid: their skins' and their shapes'
+// shape samples, last). Into out (cleared first).
 // ---------------------------------------------------------------------------
 void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const BodyLook &look,
                 std::vector<BodyVertex> &out);

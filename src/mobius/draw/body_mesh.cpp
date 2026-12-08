@@ -1,4 +1,5 @@
 #include "mobius/draw/body_mesh.hpp"
+#include "mobius/shapes/triangulate.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -57,6 +58,37 @@ struct Mesher
         const glm::vec3 x = space.position({at.cell, at.p + Vec2{1.0f, 0.0f}}) - p;
         const glm::vec3 y = space.position({at.cell, at.p + Vec2{0.0f, 1.0f}}) - p;
         return normalizedOrZero(glm::cross(x, y));
+    }
+    // A band along a path of points on the surface (closed: back to its
+    // first), half wide either side across the surface, raised.
+    void band(const std::vector<SpacePoint> &path, bool closed, float half, float units, Rgba colour)
+    {
+        const size_t n = path.size();
+        if (n < 2)
+            return;
+        std::vector<glm::vec3> p(n), left(n), right(n);
+        for (size_t m = 0; m < n; m++)
+            p[m] = space.position(path[m]);
+        for (size_t m = 0; m < n; m++)
+        {
+            const size_t before = closed ? (m + n - 1) % n : (m > 0 ? m - 1 : 0);
+            const size_t after = closed ? (m + 1) % n : std::min(m + 1, n - 1);
+            const glm::vec3 across = normalizedOrZero(glm::cross(normalAt(path[m], p[m]), p[after] - p[before]));
+            left[m] = raised(p[m] + across * half, units);
+            right[m] = raised(p[m] - across * half, units);
+        }
+        for (size_t m = 0; m + 1 < n + (closed ? 1 : 0); m++)
+        {
+            const size_t k = (m + 1) % n;
+            if (ahead(p[m]) <= look.cam.nearZ || ahead(p[k]) <= look.cam.nearZ)
+                continue;
+            put(left[m], colour);
+            put(right[m], colour);
+            put(right[k], colour);
+            put(left[m], colour);
+            put(right[k], colour);
+            put(left[k], colour);
+        }
     }
     // A join a..b as a ribbon in the surface, in two pieces, its middle
     // walked out halfway along the way between.
@@ -174,10 +206,108 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
                    stressed(colourOf(look.nodeColour, points[i].body), look.blood, look.calm, nodeShare[i]));
     }
 
+    // The shapes (ParticleWorld::Shape) where their pose puts them: their
+    // outline's inside cut into pieces no wider than a cell (so they bend
+    // with the surface), and their outline split as finely, every point
+    // walked from the middle as the shape places its corners; round
+    // corners of their radius, and a band of it along their sides: the
+    // shape as it meets things. Drawn as their network (their body's node
+    // colour not of alpha 0): the whole in the halos' shade, the outline
+    // in the line colour, under it a wider rim if selected; else solid,
+    // as shape samples after the skins.
+    struct Placed
+    {
+        int shape;
+        std::vector<SpacePoint> points;
+        std::vector<std::array<int, 3>> triangles;
+        std::vector<std::vector<SpacePoint>> loops, corners;
+    };
+    std::vector<Placed> shapes;
+    for (size_t k = 0; k < world.shapes().size(); k++)
+    {
+        const ParticleWorld::Shape &s = world.shapes()[k];
+        if (s.gone || mesher.ahead(space.position(s.at)) <= look.cam.nearZ)
+            continue;
+        const Triangulation cut = triangulate(s.loops, space.cellSize());
+        Placed placed;
+        placed.shape = static_cast<int>(k);
+        for (const Vec2 p : cut.points)
+            placed.points.push_back(world.placeShapePoint(s, p).at);
+        placed.triangles = cut.triangles;
+        for (const std::vector<int> &loop : cut.loops)
+        {
+            placed.loops.emplace_back();
+            for (int i : loop)
+                placed.loops.back().push_back(placed.points[i]);
+        }
+        placed.corners = world.shapeCorners(static_cast<int>(k));
+        shapes.push_back(std::move(placed));
+    }
+    auto drawShape = [&](const Placed &placed, float units, float grow, Rgba colour) {
+        const float r = world.shapes()[placed.shape].radius + grow;
+        for (const std::array<int, 3> &t : placed.triangles)
+        {
+            glm::vec3 p[3];
+            bool seen = true;
+            for (int m = 0; m < 3; m++)
+            {
+                p[m] = space.position(placed.points[t[m]]);
+                seen = seen && mesher.ahead(p[m]) > look.cam.nearZ;
+            }
+            if (seen)
+                for (int m = 0; m < 3; m++)
+                    mesher.put(mesher.raised(p[m], units), colour);
+        }
+        for (const std::vector<SpacePoint> &loop : placed.loops)
+            mesher.band(loop, true, r, units, colour);
+        for (const std::vector<SpacePoint> &loop : placed.corners)
+            for (const SpacePoint &c : loop)
+                if (mesher.ahead(space.position(c)) > look.cam.nearZ)
+                    mesher.fan(c, r, look.dotCorners, units, colour);
+    };
+    for (const Placed &placed : shapes)
+    {
+        const ParticleWorld::Shape &s = world.shapes()[placed.shape];
+        const Rgba node = colourOf(look.nodeColour, s.body);
+        if (node.a == 0)
+            continue;
+        const float r = s.radius, distance = mesher.ahead(space.position(s.at));
+        const Rgba rim = colourOf(look.outlineColour, s.body);
+        if (rim.a != 0)
+            drawShape(placed, (look.bodyLift - look.layerStep) * r,
+                      std::max(look.outlineShare * r, look.outlinePixels * pixel * distance), {rim.r, rim.g, rim.b, 255});
+        drawShape(placed, look.bodyLift * r, 0.0f, scaled(node, look.haloShade));
+        const Rgba line = colourOf(look.lineColour, s.body);
+        if (line.a != 0)
+            for (const std::vector<SpacePoint> &loop : placed.loops)
+                mesher.band(loop, true, 0.5f * std::max(look.joinShare * r, look.linePixels * pixel * distance),
+                            (look.bodyLift + look.layerStep) * r, {line.r, line.g, line.b, 255});
+    }
+    // The shapes drawn solid: as shape samples, lit as the surface under
+    // their middle, after the skins.
+    auto solidShapes = [&]() {
+        for (const Placed &placed : shapes)
+        {
+            const ParticleWorld::Shape &s = world.shapes()[placed.shape];
+            const Rgba node = colourOf(look.nodeColour, s.body);
+            if (node.a != 0)
+                continue;
+            const glm::vec3 middle = space.position(s.at);
+            const glm::vec3 normal = mesher.normalAt(s.at, middle);
+            const float light = look.ambient + (1.0f - look.ambient) *
+                                                   std::fabs(glm::dot(normal, normalizedOrZero(look.cam.eye - middle)));
+            drawShape(placed, look.solidLift, 0.0f,
+                      {node.r, node.g, static_cast<uint8_t>(std::clamp(light, 0.0f, 1.0f) * 255.0f + 0.5f), 128});
+        }
+    };
+
     // The skins and the discs of the bodies drawn solid, as shape samples
-    // (BodyLook::skins), last.
+    // (BodyLook::skins), then the shapes drawn solid, last.
     if (!look.skins)
+    {
+        solidShapes();
         return;
+    }
     const SkinSheet &sheet = *look.skins;
     std::vector<char> whole(sheet.triangles.size());
     std::vector<uint8_t> touches(points.size(), 0); // 1: a whole triangle, 2: a torn one
@@ -313,6 +443,7 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
         mesher.fan(points[i].at, std::max(look.discShare * points[i].radius, 0.5f * look.dotPixels * pixel * distance),
                    look.dotCorners, look.solidLift, sampleAt(shape, points[i].at, at[i]));
     }
+    solidShapes();
 }
 
 } // namespace mobius
