@@ -403,6 +403,17 @@ public:
     // under the searched way is left: the straight line to the unfolded
     // other end cutting short across the link's strip (left open, 10b).
     static constexpr float KEPT_OVER = 0.002f;
+    // How far a kept join's link is eased towards the searched one each
+    // substep (solveDistance). Carried alone, a link follows the way its
+    // two ends went, and where they went over a curve apart (a shape's side
+    // over the hump) the link comes out turned by the curvature between
+    // their paths: back on flat ground a triangle's side measured 53.1 (its
+    // rest) while it was 59.9, and grew. Eased, the drift is pulled out
+    // and the search's jumps are smoothed; searched outright each substep,
+    // they pumped the shape's energy (+90%). Slower eases jolt less: at
+    // this one a triangle of side 60 over the hump keeps its sides within
+    // 2.5% (was 14%), its energy peaking at +59% (measured, 2026-12-08).
+    static constexpr float LINK_EASE = 0.001f;
     // Substeps per step: more keep stiff shapes stiffer (each constraint is
     // solved once a substep): at 32 a rigid lattice thrown at a wall at
     // 150 units/s stretches 0.1% at worst (18% at 8).

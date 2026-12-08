@@ -99,11 +99,10 @@ ParticleFill addParticleFill(ParticleWorld &world, SpacePoint centre, const std:
 // shape that keeps them all, and they fought (a triangle of side 60 with
 // its middle joined to all three corners came over the hump with 65% more
 // energy). Its mass (`mass`, the whole) is laid at the corners so the
-// body has the drawing's middle and turning inertia (its area's, by the
-// even-odd rule, holes taken out): the corners lie at the outside, so they
-// carry only a share and the rest is a particle at the middle that meets
-// nothing (a triangle's corners a quarter, a square's a third); no middle
-// where the corners carry it all (at least 99%). Its triangles the
+// body has the drawing's middle (its area's, by the even-odd rule, holes
+// taken out); its turning inertia is the corners', more than the
+// drawing's (a triangle's four times, a square's three: it turns
+// sluggishly; plan 12's pose has the drawing's). Its triangles the
 // triangulation's; rest as addParticleFill's (centre's chart, x, y the
 // drawing's axes there). A circle (one particle of the radius given and
 // the mass) is addParticleCircle: uniform, nothing about it turns to show.

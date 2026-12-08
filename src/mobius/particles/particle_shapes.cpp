@@ -659,10 +659,9 @@ std::vector<Vec2> simplifyLoop(const std::vector<Vec2> &loop, float tolerance)
 // addParticleShape — see the header. The corners' masses: weights w as
 // even as can be (the least change from all 1) whose middle is the
 // drawing's (Σ w (p − c) = 0; a weight below 0 held at 0 and the rest
-// found again), scaled so their turning inertia Σ w |p − c|² is the
-// drawing's; what is left of the mass at the middle. A corner is never
-// massless (a massless particle is a fixed one): at least a thousandth of
-// an even share.
+// found again), scaled to the mass. A corner is never massless (a
+// massless particle is a fixed one): at least a thousandth of an even
+// share.
 // ---------------------------------------------------------------------------
 ParticleFill addParticleShape(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
                               float tolerance, float mass, const ParticleMaterial &m, Vec2 x, Vec2 y, int body)
@@ -745,16 +744,10 @@ ParticleFill addParticleShape(ParticleWorld &world, SpacePoint centre, const std
         if (!changed)
             break;
     }
-    float sumW = 0.0f, spread = 0.0f;
+    float sumW = 0.0f;
     for (size_t i = 0; i < n; i++)
-    {
         sumW += w[i];
-        spread += w[i] * (points[i] - c).lengthSq();
-    }
-    float scale = spread > 0.0f ? mass * drawn.inertia / spread : 0.0f;
-    const bool middle = scale * sumW < 0.99f * mass;
-    if (!middle)
-        scale = mass / sumW;
+    const float scale = mass / sumW;
     std::vector<int> ids;
     for (size_t i = 0; i < n; i++)
     {
@@ -763,31 +756,15 @@ ParticleFill addParticleShape(ParticleWorld &world, SpacePoint centre, const std
         fill.particles.push_back(ids.back());
         fill.rest.push_back(chart(points[i]));
     }
-    std::vector<Vec2> all = points;
-    if (middle)
-    {
-        float carried = 0.0f;
-        for (size_t i = 0; i < n; i++)
-            carried += 1.0f / world.particles()[ids[i]].inverseMass;
-        const int mid = world.addParticle(world.space.move(centre, chart(c)), m.radius, mass - carried, fill.body, m.drag);
-        ParticleWorld::Particle &p = world.particles()[mid];
-        p.category = p.mask = 0; // meets nothing: only a mass
-        ids.push_back(mid);
-        fill.particles.push_back(mid);
-        fill.rest.push_back(chart(c));
-        all.push_back(c);
-    }
+    const std::vector<Vec2> &all = points;
     // Joined as a 2-tree (see the header): the corners' Delaunay triangle
     // with the most area first, then, while particles are left, a particle
     // joined to both ends of a join already made: by a Delaunay triangle of
     // the corners where one has two joined corners and a third not yet in,
-    // else (the middle, last; a concave outline's corners Delaunay leaves
-    // out) by the roundest triangle it makes with any join (its least
-    // angle's sine the largest). The corners' triangles so cover a convex
-    // outline whole, which the skin binds to (the middle among them in the
-    // Delaunay left a square's fourth quarter to no triangle of the body,
-    // its skin there bound to the next one along and stretched 20 times
-    // the body's strain).
+    // else (a concave outline's corners Delaunay leaves out) by the roundest
+    // triangle it makes with any join (its least angle's sine the largest).
+    // The corners' triangles so cover a convex outline whole, which the
+    // skin binds to.
     const std::vector<std::array<int, 3>> tris = delaunay(points);
     auto area = [&](int a, int b, int c) { return 0.5f * std::fabs((all[b] - all[a]).x * (all[c] - all[a]).y - (all[c] - all[a]).x * (all[b] - all[a]).y); };
     std::vector<std::array<int, 2>> joins;
