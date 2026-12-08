@@ -220,13 +220,6 @@ struct SkinSheet
     // offset along and across (Skin::Bind), 0 (6 words).
     std::vector<int32_t> chains;
     static constexpr int CHAIN_WORDS = 12, CHAIN_CORNER_WORDS = 6;
-    // The skin words (its corners, its triangles, its shapes, its chains)
-    // last sent into the FILLED buffer (after the selected bodies'
-    // triangles' words), and the word offset they sit at (3*filledCount:
-    // the selected bodies' triangles first), so the skin part is sent
-    // only when the words change or the offset does.
-    std::vector<int32_t> sent;
-    int sentBase = -1;
     // A skin added, its pieces drawn as shape numbers shape, shape + 1, ...;
     // or each as pieceShape says (pieces of one colour one shape: no edge
     // drawn between them).

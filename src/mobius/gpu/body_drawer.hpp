@@ -90,7 +90,7 @@ struct BodyDrawer
         // twice the radius, so a piece's discs close up; at least the
         // halo's size) in the same shape, so torn edges are round and what
         // broke off stays, as the network showed it.
-        SkinSheet *skins = nullptr;
+        const SkinSheet *skins = nullptr;
         float discShare = 1.2f;
         // How far the shape samples are raised (units: one for all, not by
         // each particle's radius as the halos, so a skin's pieces keep
