@@ -92,15 +92,20 @@ ParticleWorld::ShapeNear &ParticleWorld::placedShape(int shape)
 }
 
 // ---------------------------------------------------------------------------
-// carryAlong — see the header: the axis carried by the walk, kept a unit
-// (a carry's rounding, taken again at every crossing, shrank it, and the
-// velocity turned by it with it: a shape lost 0.9% of its energy in 10 s
-// on flat ground).
+// carryAlong — see the header: the axis carried by the walk into the cell
+// reached, kept a unit, and the velocity turned with it by a unit turn,
+// only when it crossed (a carry's rounding, taken at every crossing, shrank
+// the axis and the velocity with it: a shape lost 0.9% of its energy in
+// 10 s on flat ground; turned every substep by a turn a hair over 1, one
+// gained 0.3%).
 // ---------------------------------------------------------------------------
 void ParticleWorld::carryAlong(Shape &s, Vec2 v) const
 {
     const Vec2 before = s.axis;
+    const int cell = s.at.cell;
     s.at = go(s.at, v, &s.axis);
+    if (s.at.cell == cell)
+        return; // the same chart: nothing to turn
     const float l = s.axis.length();
     if (l < 1e-6f)
     {
@@ -108,7 +113,8 @@ void ParticleWorld::carryAlong(Shape &s, Vec2 v) const
         return;
     }
     s.axis = s.axis * (1.0f / l);
-    s.velocity = compose({before.dot(s.axis), cross(before, s.axis)}, s.velocity);
+    const Vec2 turn = {before.dot(s.axis), cross(before, s.axis)};
+    s.velocity = compose(turn * (1.0f / turn.length()), s.velocity);
 }
 
 // ---------------------------------------------------------------------------

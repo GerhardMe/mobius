@@ -65,6 +65,18 @@ SpacePoint SurfaceParticleSpace::move(SpacePoint from, Vec2 v, Vec2 *carry) cons
     int triangle = from.cell;
     const Vec2 start = v * (1.0f / length);
     Vec2 point = from.p, dir = start;
+    // A point a hair outside its triangle (a walk through a corner ends
+    // there, within the side's slack) is put back inside it first: a walk
+    // from outside finds no side to leave by and stays, and so did a shape
+    // whose middle came to rest on a mesh vertex.
+    const float w0 = (from.p.x * c2.y - from.p.y * c2.x) * f.inverseDet,
+                w3 = (c1.x * from.p.y - c1.y * from.p.x) * f.inverseDet;
+    if (w0 < 0.0f || w3 < 0.0f || 1.0f - w0 - w3 < 0.0f)
+    {
+        float a1 = std::max(w0, INSIDE), a2 = std::max(w3, INSIDE), a0 = std::max(1.0f - w0 - w3, INSIDE);
+        const float sum = a0 + a1 + a2;
+        point = c1 * (a1 / sum) + c2 * (a2 / sum);
+    }
     walkSurfaceRay(walked(), triangle, point, dir, length, [](int, Vec2, Vec2, float, float) { return false; });
     if (carry && triangle != from.cell)
     {

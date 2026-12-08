@@ -1,0 +1,11 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "map": [1600, 800],
+  "duration": 6,
+  "moments": [0, 2, 4, 6],
+  "bodies": [
+    { "name": "square into the throat", "shape": "square", "size": 16, "structure": "shape", "place": [470, 400], "rotation": 0.0, "speed": 30 },
+    { "name": "square at the edge", "shape": "square", "size": 20, "structure": "shape", "place": [60, 600], "rotation": 3.1416, "speed": 30 }
+  ]
+}
