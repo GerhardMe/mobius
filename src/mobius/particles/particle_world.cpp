@@ -865,6 +865,9 @@ Vec2 ParticleWorld::turnInto(const Particle &from, const Particle &to, Vec2 v) c
 // hump's apex, whose chart gap is wide), which reads as the join at rest
 // while the true way is longer — the body rides out the crossing
 // squashed by that much, smoothly, instead of jumping (left open, 10b).
+// Before measuring, the kept link is eased a little towards the searched
+// one (LINK_EASE), so what its carrying gathered from the curve between
+// its ends' paths does not stay in it.
 // ---------------------------------------------------------------------------
 void ParticleWorld::solveDistance(Constraint &c, float h)
 {
@@ -875,6 +878,22 @@ void ParticleWorld::solveDistance(Constraint &c, float h)
     Vec2 turn;
     const bool same = a.at.cell == b.at.cell;
     const bool keep = !space.flat && c.rest > longJoin;
+    if (keep && !same && c.link[0].kind == ChartLink::Unfolded && c.link[0].from == a.at.cell &&
+        c.link[0].to == b.at.cell)
+    {
+        ChartLink fresh;
+        space.link(fresh, a.at.cell, b.at.cell);
+        if (fresh.kind == ChartLink::Unfolded)
+        {
+            const float k = LINK_EASE;
+            ChartLink &l = c.link[0];
+            const float nc = l.c + k * (fresh.c - l.c), ns = l.s + k * (fresh.s - l.s);
+            const float n = std::sqrt(nc * nc + ns * ns);
+            l.c = nc / n;
+            l.s = ns / n;
+            l.shift = l.shift + (fresh.shift - l.shift) * k;
+        }
+    }
     Vec2 ab = towards(a.at, b.at, turn, c.link[0], keep);
     float length = ab.length();
     if (keep && !same && length > space.between(a.at, b.at).length() + c.rest * KEPT_OVER)

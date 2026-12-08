@@ -193,6 +193,15 @@ sides, neighbours and frame in one record):
     crossing out squashed, smoothly; re-searching there jolts worse. Open:
     measuring the shortest way *within* the strip would fix it without a
     jump.
+  - A carried link follows the way its two ends went: where they went
+    over a curve apart, it comes out turned by the curvature between their
+    paths, and stays so (a triangle's side back on flat ground measured at
+    rest while 13% longer, and growing). So each substep it is eased a
+    thousandth of the way towards the searched link (`LINK_EASE`): the
+    drift is pulled out, the search's jumps smoothed. Searched outright,
+    the jumps pumped a shape's energy +90%; eased, its sides keep within
+    2.5% but its energy still peaks at +59% over the hump. Long joins on a
+    curve stay rough: what plan 12's pose avoids.
 
 Measured on the CPU (Displaced, hump map, ~300 particles): the surface's
 geometry was over half the cost; the fast `move`, `between` with the turn,
@@ -246,9 +255,9 @@ keeps its triangles (to outline it when selected, to freeze it).
 - **Shape bodies** (`addParticleShape`, `"structure": "shape"`; to be
   replaced by a pose, plan 12): not filled; the outline's corners
   (simplified) are its particles, set in by their radius, its sides edges;
-  it never breaks. Its mass sits at the corners as far as they can carry
-  the drawing's turning inertia, the rest at a middle particle that meets
-  nothing, so mass, middle and inertia are the drawing's. Joined just
+  it never breaks. Its mass sits at the corners, weighted so its middle is
+  the drawing's; its turning inertia is the corners' (a triangle's four
+  times the drawing's, a square's three: no hidden middle particle). Joined just
   rigid (a 2-tree: 2n − 3 distances, no angles): more joins than that have
   no shape that keeps them all on a curve, and fight. A circle is one
   particle as large as it.

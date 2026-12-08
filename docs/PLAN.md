@@ -40,6 +40,36 @@ the agent writes its plan here, then stops.
 Done lately: `tools/compare.sh` (2026-12-06); the GPU taken out
 (2026-12-08, below).
 
+**T2. Numbers that pass or fail 12.** Started (2026-12-08): today's
+shapes measured first, each alone for 10 s at 30 units/s, drag 0 (a
+scratch program, kept out of the repo: every frame its joins' 3D chords
+and searched lengths against their rests, the chords' change and jolt
+frame to frame, its kinetic energy).
+
+- Flat ground: exact (sides within 0.001%, energy constant). A lone
+  particle and a circle (one big particle) over the hump: energy constant
+  to 0.00%.
+- Over the hump, before: a triangle of side 60 left 14% stretched and
+  growing back on flat ground, energy −5 to +6%; a square of 30, 25%.
+  The cause: a long join's carried link turned by the curvature between
+  its ends' paths (DESIGN.md, Long joins). Fixed by easing it towards the
+  searched link (`LINK_EASE`).
+- After, with the middle particle also gone (the user's call: all the
+  mass on the corners, turning inertia 3–4 times the drawing's): triangle
+  sides within 2.5% (chord 7.9%), energy −7 to +59%, worst change a frame
+  1.7%; square within 2.1%, energy −12 to +24%, 1.9% a frame. Without the
+  link fix: 14% and 23% stretched, energy −9% and −8%.
+- So corners held by distances are exact on flat ground and rough on a
+  curve whatever the measure does: the mesh's measure of a long way is not
+  consistent from place to place, and the solver chasing it gains energy.
+  The user leans to the pose (12) and no middle particle. Next here: the
+  numbers above written as 12a's pass lines, the pose to beat them.
+
+**Next after 12, saved by the user:** a body dragged from anywhere on it,
+not only at its particles (a shape held at a point inside its face, the
+pull shared by the point's place in its triangle, or on the pose as a
+push and a turn).
+
 **Rules for a simple agent working unattended:**
 
 - One step per session, exactly as written here. If the step turns out
