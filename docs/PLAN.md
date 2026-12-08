@@ -41,11 +41,11 @@ the agent writes its plan here, then stops.
 
 | Step | Who | Ask first | Needs first |
 | --- | --- | --- | --- |
-| T1. `tools/compare.sh` | Simple | no | — |
+| ~~T1. `tools/compare.sh`~~ (done) | Simple | no | — |
 | T2. Numbers that pass or fail 12 | Opus | yes: the user approves the numbers | T1 |
 | G1. The `JOINS_BIG` scene | Simple | no | T1 |
 | G2. The stacked creature on the GPU | Opus | yes, before changing the solver | T1 |
-| S1. Skins on the GPU, sent once | Simple | no | T1 |
+| ~~S1. Skins on the GPU, sent once~~ (done) | Simple | no | T1 |
 | S2. Reads on WebGPU lag | Opus | yes, before changing the device | — |
 | 12a. The pose on the CPU | Opus | yes | T2 |
 | 12c. Contacts with particles and walls | Opus | yes | 12a |
@@ -53,7 +53,7 @@ the agent writes its plan here, then stops.
 | 12b. Drawn on the surface | Simple, Opus reviews | no | 12a (by order, after 12d) |
 | 12f. On the GPU | Simple, Opus reviews | yes (large) | 12b, 12d, G2 |
 
-Tonight's queue for simple agents: T1, then G1 and S1 (either order).
+T1 and S1 are done; G1 stopped (2026-12-07), its notes on the branch `night/g1-joins-big-stopped`.
 
 **T1. `tools/compare.sh`.** Checks that a change keeps behaviour, without
 the hand steps under "Checks" above. `tools/compare.sh [base] [flags]`:
@@ -264,38 +264,31 @@ Small and on their own, done between 12's steps:
   pixel for pixel, the break scene shot after its first breaks. Nothing
   is committed in the demo.
 
-**S1, done (2026-12-07).** The skin part of the FILLED buffer (the
+**S1, done (2026-12-08).** The skin part of the FILLED buffer (the
 SkinSheet's words: its corners, its triangles, its shapes, its chains,
 after the selected bodies' triangles' words) is sent only when it
-changes: `GpuPhysics::drawBodies` writes the filled part from the
-start as it did, then writes the skin part at its offset (the filled
-words' count, so 3*filledCount words in) with `GpuDevice::write`
-only when the skin words differ from the last sent or the offset
-moved; the last sent skin words and offset are kept in the SkinSheet
-(`sent`, `sentBase`), which the host reuses, so a look that keeps
-them does not re-send the skin. The Look's `skins` became `SkinSheet *`
-(it is written to). No shader changed.
+changes: `GpuPhysics::drawBodies` writes the filled part from the start
+each frame as before, and the skin part at its offset (with
+`GpuDevice::write`) only when its words or its offset differ from the
+last sent, or the buffer grew (growing loses what it held). The last
+sent words, their offset and the buffer's size are kept in `GpuPhysics`
+(`sentSkin`, `sentSkinBase`, `filledCapacity`), not in the SkinSheet: the
+night's version kept them in the sheet, so a new `GpuPhysics` given the
+same sheet (a scene reloaded, the physics switched) would never have
+sent it. A break does not change the skin words (the tear is read at draw
+time from the particles' distances), so it sends nothing. No shader
+changed.
 
-Checked: `nix develop -c make` (no new warnings; the three in
-`gpu_physics.cpp` pre-exist at HEAD); `tools/compare.sh 82c8fbd` and
-`tools/compare.sh 82c8fbd --gpu` (base 82c8fbd, the commit before
-this one): all eight scenes `same`, exit 0 each. The demo pictures
-(base 82c8fbd vs this tree, GPU physics, `SOLID=1`): the creatures
-scene (0 s) byte-identical (`cmp`).
-
-**S1, stopped (2026-12-07).** Not pushed to `master`: the step's check
-could not be completed as written. The break scene (2 s, after its
-first breaks at t 1.5) is not pixel-stable with the GPU physics:
-two shots of the same build differ by ~10-100 of its ~400000 pixels,
-and base vs this tree differ by a similar ~100 (0.02%), so the
-required pixel-for-pixel comparison cannot be done. `PHYSICS=cpu`
-gives a stable break picture but does not exercise the changed code
-path (`GpuPhysics::drawBodies`), so it proves nothing about the
-change.
-
-Left open: a break that leaves the skin words unchanged is not a
-trigger (the tear is read at draw time from the particles' distances
-by the shaders).
+Checked: `tools/compare.sh 82c8fbd` and `tools/compare.sh 82c8fbd
+--gpu`: all eight scenes `same`, exit 0. The demo (GPU physics,
+`SOLID=1`, base 82c8fbd against this tree): the creatures scene
+byte-identical; the break scene at 2 s is not pixel-stable from run to
+run on the GPU's physics (the night saw ~10–100 of its pixels
+move between two shots of one build), so the check was loosened (with
+the user) to "base against new differs no more than run against run":
+base/base 0, new/new 41, base/new 0 and 41 pixels. A temporary print (removed) in
+the demo's break scene over 4 s: the skin sent once (48929 words) in 180
+frames and more, through the first breaks; before, every frame.
 
 - **S2. Reads on WebGPU lag two or three frames** (the step before's copy,
   back late): a held body's pull drawn from where it was; find why a

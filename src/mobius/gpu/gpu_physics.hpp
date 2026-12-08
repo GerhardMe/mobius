@@ -197,6 +197,13 @@ private:
     void giveWalls();
     void giveBodies(const ParticleWorld &world, const std::vector<ParticleWorld::Constraint> &constraints);
     std::vector<int> meetGiven; // the meet list as given, without its self contacts
+    // The skin words (a SkinSheet's corners, triangles, shapes, chains)
+    // last sent into FILLED, at the word offset after the selected bodies'
+    // triangles: the skin is sent again only when they or the offset
+    // change, or the buffer grew (which loses them).
+    std::vector<int32_t> sentSkin;
+    int sentSkinBase = -1;
+    size_t filledCapacity = 0;
     std::vector<uint32_t> noMarks; // the bodies' mark sums and counts at none (written each step)
     int meetSelf = 0, distanceCount = 0;
     // A removed constraint's mark on the GPU (broken: 1 its own break, 2
