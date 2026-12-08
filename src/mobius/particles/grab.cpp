@@ -85,6 +85,30 @@ void Grab::start(ParticleWorld &world, int particle, SpacePoint target, bool who
     placeSlots(world);
 }
 
+// ---------------------------------------------------------------------------
+// startOnShape — see the header.
+// ---------------------------------------------------------------------------
+void Grab::startOnShape(ParticleWorld &world, int shape, Vec2 offset, SpacePoint target, bool wholeBody)
+{
+    release(world, false);
+    const std::vector<ParticleWorld::Shape> &shapes = std::as_const(world).shapes();
+    if (shape < 0 || shape >= static_cast<int>(shapes.size()) || shapes[shape].gone || shapes[shape].inverseMass <= 0.0f)
+        return;
+    heldShape = shape;
+    body = shapes[shape].body;
+    bodies = {body};
+    whole = wholeBody;
+    const float mass = 1.0f / shapes[shape].inverseMass;
+    ParticleWorld::Spring s = springFor(-1, target, mass);
+    s.shape = shape;
+    s.offset = offset;
+    s.steady = whole;
+    // Its turn about the hold slowed as a grip's would be: DAMPING per unit
+    // mass over a hold GRIP across (a disc's polar moment, r² / 2).
+    s.turnDamping = DAMPING * mass * 0.5f * GRIP * GRIP;
+    springs.push_back(world.addSpring(s));
+}
+
 // The whole body's slots: each offset turned by the carried axis, walked
 // out from the anchor along the surface.
 void Grab::placeSlots(ParticleWorld &world)
@@ -107,7 +131,7 @@ void Grab::aim(ParticleWorld &world, SpacePoint target)
 {
     if (springs.empty())
         return;
-    if (!whole)
+    if (!whole || heldShape >= 0)
     {
         for (int s : springs)
             world.spring(s).target = target;
@@ -128,7 +152,7 @@ void Grab::aim(ParticleWorld &world, SpacePoint target)
 // ---------------------------------------------------------------------------
 void Grab::ease(ParticleWorld &world)
 {
-    if (springs.empty() || whole)
+    if (springs.empty() || whole || heldShape >= 0)
         return;
     gripped.assign(std::as_const(world).particles().size(), 0);
     for (int s : springs)
@@ -179,7 +203,7 @@ void Grab::forget()
     members.clear();
     offsets.clear();
     fullForce.clear();
-    held = body = -1;
+    held = heldShape = body = -1;
     bodies.clear();
     whole = false;
     pull = 1.0f;

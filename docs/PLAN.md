@@ -35,8 +35,15 @@ the agent writes its plan here, then stops.
 | ~~12a. The pose on the CPU~~ (done) | Opus | — | — |
 | ~~12c. Contacts with particles and walls~~ (done) | Opus | — | — |
 | ~~12d. Shapes meeting shapes~~ (done) | Opus | — | — |
-| ~~12b. Drawn on the surface~~ (done; a shape's skin of pieces left) | Simple, Opus reviews | — | — |
+| ~~12b. Drawn on the surface~~ (done) | Simple, Opus reviews | — | — |
 | ~~12e. Cone points: corners hopping over the mesh's vertices~~ (done) | Opus | — | — |
+| ~~A shape grabbed anywhere~~ (done) | Opus | — | — |
+
+Where it stands (2026-12-08): nothing open. The engine has what the user
+asked for: fixed walls laid from drawings, soft and breakable bodies of
+particles, rigid shapes (a pose; circles are one big particle), all on
+the CPU, natively and on the web. What is left is parked (below) or the
+hosts' (the user: skins and rendering are not the engine's).
 
 Done lately: `tools/compare.sh` (2026-12-06); the GPU taken out
 (2026-12-08, below).
@@ -71,10 +78,15 @@ frame to frame, its kinetic energy).
   corners hop by up to 0.43 units as their walks sweep over the mesh's
   vertices (12e), worst change a frame 3.6% of a side, there only.
 
-**Next after 12, saved by the user:** a body dragged from anywhere on it,
-not only at its particles (a shape held at a point inside its face, the
-pull shared by the point's place in its triangle, or on the pose as a
-push and a turn).
+**A shape dragged from anywhere on it** (saved by the user for after 12):
+done (2026-12-08). `ParticleWorld::shapeAt` finds the shape at a point
+and where on it; `Grab::startOnShape` holds it there by one spring at
+that point, its turn slowed as a grip's (DESIGN.md, Springs and the
+grab). Checked (a scratch program, flat and over the hump): a triangle of
+60 held near a corner and dragged at 60 units/s swings until the hold
+leads and settles, the hold on the pointer when it stops; held whole it
+does not turn; let go, thrown or stopped. `tools/compare.sh` all the
+same.
 
 **Rules for a simple agent working unattended:**
 
@@ -244,9 +256,8 @@ And the shapes' energy drift (DESIGN.md, Shapes).
   hump's crest (the triangle of 60 bent over it, outline and round
   corners on it, nothing hidden by the surface), its points' heights (none
   more than 0.025 units under), and the solid look's samples last.
-  Left: a shape's drawing as a skin of pieces in their own colours (as a
-  body's skin is: `Skin`, bound to the pose, not to particles); its far
-  look in a host's resolve pass (the demo, when it is redone).
+  The hosts' (not the engine's, the user): a shape's drawing as a skin
+  of pieces in their own colours, its far look in a host's resolve pass.
 - **12e. Cone points.** A corner's walk sweeping over a mesh vertex lands
   apart from one on the other side (the mesh's curvature sits at its
   vertices): up to 0.43 units on a square of 30 at the hump's crest. Ways:
@@ -271,6 +282,8 @@ recognised when it comes.
 - **Jointed bodies of shapes** (was 12g): the creature's
   head one shape, its limbs chains as now, a limb's root held at a point
   of the pose. After 12d.
+- **Many cheap particles** (Displaced's fog, today its own): a kind of
+  their own, pushed by bodies, not meeting each other; when wanted.
 - **Faster physics on the CPU**, when a scene needs it: a fast path on
   flat patches (Displaced: about twice its old flat space), the physics on
   a worker in the browser.

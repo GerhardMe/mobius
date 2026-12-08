@@ -259,8 +259,12 @@ void ParticleWorld::removeBody(int body)
         if (constraints[k].kind != Kind::None && points[constraints[k].a].body == body)
             removeConstraint(static_cast<int>(k));
     for (Spring &s : springs)
+    {
         if (s.particle >= 0 && (points[s.particle].body == body || (s.reaction >= 0 && points[s.reaction].body == body)))
             s.particle = -1;
+        if (s.shape >= 0 && shapeBodies[s.shape].body == body)
+            s.shape = -1;
+    }
     for (Particle &p : points)
         if (p.body == body)
         {
@@ -293,7 +297,7 @@ void ParticleWorld::setApart(int bodyA, int bodyB, bool keepApart)
 int ParticleWorld::addSpring(const Spring &s)
 {
     for (size_t k = 0; k < springs.size(); k++)
-        if (springs[k].particle < 0)
+        if (springs[k].particle < 0 && springs[k].shape < 0)
         {
             springs[k] = s;
             return static_cast<int>(k);
@@ -799,13 +803,34 @@ void ParticleWorld::findIslands()
 // pullSprings — each spring's force (stiffness × the way to its point, plus
 // damping × the point's velocity less the particle's), at most its
 // maxForce, changes its particle's velocity over the substep (and the
-// opposite, its reaction particle's); then its point moves on by its
-// velocity.
+// opposite, its reaction particle's), or its shape's velocity and spin by
+// where its point lies (placed as the shape places its corners); then its
+// point moves on by its velocity.
 // ---------------------------------------------------------------------------
 void ParticleWorld::pullSprings(float h)
 {
     for (Spring &s : springs)
     {
+        if (s.shape >= 0)
+        {
+            Shape &shape = shapeBodies[s.shape];
+            if (!shape.gone && shape.inverseMass + shape.inverseInertia > 0.0f)
+            {
+                const ShapePoint at = placeShapePoint(shape, s.offset);
+                const Hold hold = {s.shape, at.arm, at.turn};
+                Vec2 force = towards(at.at, s.target) * s.stiffness + (s.targetVelocity - velocityAt(hold)) * s.damping;
+                const float size = force.length();
+                if (size > s.maxForce)
+                    force = force * (s.maxForce / size);
+                if (size > 0.0f)
+                    impulseAt(hold, force * (1.0f / force.length()), force.length() * h);
+                shape.spin *= std::exp(-s.turnDamping * shape.inverseInertia * h);
+                if (s.steady)
+                    shape.spin = 0.0f;
+            }
+            s.target = go(s.target, s.targetVelocity * h, &s.targetVelocity);
+            continue;
+        }
         if (s.particle < 0)
             continue;
         Particle &p = points[s.particle];

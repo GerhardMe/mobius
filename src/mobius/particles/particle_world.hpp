@@ -213,6 +213,11 @@ public:
     ShapePoint placeShapePoint(const Shape &shape, Vec2 offset, const SpacePoint *near = nullptr) const;
     // Its corners where they lie now, loop by loop.
     std::vector<std::vector<SpacePoint>> shapeCorners(int shape) const;
+    // The shape at a point of the surface (inside its outline, or within
+    // its radius of it; the first such), and where on it: the point's
+    // offset in its frame (from its middle, measured along the surface);
+    // -1 if none.
+    int shapeAt(SpacePoint p, Vec2 &offset) const;
     // Removes a body: its constraints and the springs on it gone, its
     // particles and shapes held still, meeting nothing and marked gone (they
     // keep their places in particles() and shapes(): indices stay as they
@@ -239,15 +244,25 @@ public:
     // and the particle that takes the opposite force (-1: none: the point
     // is fixed to the walls), so a spring between two things (an arm's tip
     // and the head it is held to) moves them both and not their middle.
+    // Or, in place of a particle, a point of a shape (shape, its offset in
+    // the shape's frame): the pull there moves and turns the shape by where
+    // it lands (a shape held anywhere on it swings round the hold), its
+    // spin slowed by turnDamping (torque per rad/s: a hold of some size, not
+    // a pin, which would let it spin on for ever); steady: its spin held at
+    // none (a shape held whole: dragged without turning).
     struct Spring
     {
         int particle = -1, reaction = -1;
         SpacePoint target;
         Vec2 targetVelocity = {0.0f, 0.0f};
         float stiffness = 0.0f, damping = 0.0f, maxForce = 0.0f;
+        int shape = -1;
+        Vec2 offset = {0.0f, 0.0f};
+        float turnDamping = 0.0f;
+        bool steady = false;
     };
     int addSpring(const Spring &s);
-    void removeSpring(int s) { springs[s].particle = -1; }
+    void removeSpring(int s) { springs[s].particle = springs[s].shape = -1; }
     Spring &spring(int s) { return springs[s]; }
     // A changed rest angle for an angle constraint (radians), its shape
     // (the angle it was made at), and its stiffness, damping and limit
