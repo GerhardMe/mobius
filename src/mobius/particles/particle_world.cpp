@@ -903,23 +903,11 @@ Vec2 ParticleWorld::turnInto(const Particle &from, const Particle &to, Vec2 v) c
 // Δλ = −C / (w_a + w_b + α / h²), each moved by its w Δλ ∇C. Two at one
 // point (a body laid on itself) are pushed apart along apartWay, not
 // tested for breaking (they did nothing: a stack stayed one point).
-// A long join (past longJoin) measures through the link it keeps, carried
-// over to its particles' new cells when it can be (towards, carryLink), so
-// its measure does not jump where the search's shortest way changes as an
-// end crosses a cell (which pumped a shape's energy over the hump, 10b).
-// The kept measure is checked against the searched way every substep (the
-// search's unfold kept between searches): a measure sitting over the
-// searched way past KEPT_OVER of the rest is a path gone the long way
-// round (a cone point passed between the particles; the throat's making),
-// and the measure is searched afresh there and then. A measure under the
-// searched way is not: the straight line to the unfolded other end has
-// left the link's strip of triangles and cut short across it (at the
-// hump's apex, whose chart gap is wide), which reads as the join at rest
-// while the true way is longer — the body rides out the crossing
-// squashed by that much, smoothly, instead of jumping (left open, 10b).
-// Before measuring, the kept link is eased a little towards the searched
-// one (LINK_EASE), so what its carrying gathered from the curve between
-// its ends' paths does not stay in it.
+// Measured through the join's link (searched again when an end is in
+// another cell). A join long against the cells measures roughly: where the
+// search's shortest way between its ends changes as an end crosses a
+// cell, the measure jumps (rigid shapes are poses for this: ParticleWorld
+// ::Shape).
 // ---------------------------------------------------------------------------
 void ParticleWorld::solveDistance(Constraint &c, float h)
 {
@@ -929,42 +917,8 @@ void ParticleWorld::solveDistance(Constraint &c, float h)
         return;
     Vec2 turn;
     const bool same = a.at.cell == b.at.cell;
-    const bool keep = !space.flat && c.rest > longJoin;
-    if (keep && !same && c.link[0].kind == ChartLink::Unfolded && c.link[0].from == a.at.cell &&
-        c.link[0].to == b.at.cell)
-    {
-        ChartLink fresh;
-        space.link(fresh, a.at.cell, b.at.cell);
-        if (fresh.kind == ChartLink::Unfolded)
-        {
-            const float k = LINK_EASE;
-            ChartLink &l = c.link[0];
-            const float nc = l.c + k * (fresh.c - l.c), ns = l.s + k * (fresh.s - l.s);
-            const float n = std::sqrt(nc * nc + ns * ns);
-            l.c = nc / n;
-            l.s = ns / n;
-            l.shift = l.shift + (fresh.shift - l.shift) * k;
-        }
-    }
-    Vec2 ab = towards(a.at, b.at, turn, c.link[0], keep);
-    float length = ab.length();
-    if (keep && !same && length > space.between(a.at, b.at).length() + c.rest * KEPT_OVER)
-    {
-        // The kept measure sitting over the searched way (the search's
-        // unfold kept between searches) past KEPT_OVER of the rest: the
-        // path the link holds has gone the long way round (a cone point
-        // passed between the particles; the throat's making), and the
-        // measure is searched afresh there and then. A measure under the
-        // searched way is left: the straight line to the unfolded other
-        // end has cut short across the link's strip of triangles (the
-        // hump's apex, whose chart gap is wide), which reads as the join
-        // at rest while the true way is longer — the body rides out the
-        // crossing squashed by that much, smoothly, instead of jumping
-        // (left open, 10b).
-        space.link(c.link[0], a.at.cell, b.at.cell);
-        ab = towards(a.at, b.at, turn, c.link[0], keep);
-        length = ab.length();
-    }
+    const Vec2 ab = towards(a.at, b.at, turn, c.link[0]);
+    const float length = ab.length();
     const bool apart = length >= 1e-6f; // else at one point: no way between them
     const Vec2 nA = apart ? ab * (1.0f / length) : apartWay(c.a, c.b);
     const Vec2 nB = turnBy(nA, turn, same);
