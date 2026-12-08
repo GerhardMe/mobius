@@ -22,11 +22,19 @@ static Vec2 compose(Vec2 a, Vec2 b) { return {a.x * b.x - a.y * b.y, a.x * b.y +
 static Vec2 undone(Vec2 t) { return {t.x, -t.y}; }
 
 // ---------------------------------------------------------------------------
-// addShape, placeShapePoint, shapeCorners — see the header. A point is
-// walked from the middle along its arm (the offset turned into the
-// middle's chart as the axis lies), the arm's direction carried along: the
-// turn between it as it set out and as it arrived is the turn from the
-// middle's chart into the point's.
+// addShape, placeShapePoint, shapeCorners — see the header. A point's arm:
+// the offset turned into the middle's chart as the axis lies. On a surface
+// it is laid from the middle in the surface's smooth tangent plane there
+// (its normal blended across the triangle: smoothNormal), as far as lands
+// it its arm's length along the surface (tan θ / θ, θ the turn of the
+// normal from the middle to where a walk along the arm ends), and the
+// point is the surface's whose smooth normal runs through where that lands
+// (found from the walk's end); the turn from the middle's chart into the
+// point's: the arm's way there, laid into the point's triangle. A walk alone was exact but not continuous:
+// the mesh's curvature sits at its vertices, so a walk passing a vertex on
+// one side ended apart from one passing on the other, and a square of 30
+// sliding over the hump's crest had its corners hop by up to 0.43 units.
+// On flat ground the two are the same. (The flat level walks.)
 // ---------------------------------------------------------------------------
 int ParticleWorld::addShape(const Shape &shape)
 {
@@ -34,7 +42,7 @@ int ParticleWorld::addShape(const Shape &shape)
     return static_cast<int>(shapeBodies.size()) - 1;
 }
 
-ParticleWorld::ShapePoint ParticleWorld::placeShapePoint(const Shape &shape, Vec2 offset) const
+ParticleWorld::ShapePoint ParticleWorld::placeShapePoint(const Shape &shape, Vec2 offset, const SpacePoint *near) const
 {
     ShapePoint out;
     out.arm = shape.axis * offset.x + perp(shape.axis) * (shape.hand * offset.y);
@@ -46,7 +54,63 @@ ParticleWorld::ShapePoint ParticleWorld::placeShapePoint(const Shape &shape, Vec
     }
     const Vec2 way = out.arm * (1.0f / length);
     Vec2 carried = way;
-    out.at = go(shape.at, out.arm, &carried);
+    if (space.flat || !near)
+        out.at = go(shape.at, out.arm, &carried);
+    else
+        out.at = *near;
+    if (!space.flat)
+    {
+        // (A chart's axes in 3D: where a unit step along each lands.)
+        auto axes = [&](int cell, glm::vec3 &x, glm::vec3 &y) {
+            const glm::vec3 o = space.position({cell, {0.0f, 0.0f}});
+            x = space.position({cell, {1.0f, 0.0f}}) - o;
+            y = space.position({cell, {0.0f, 1.0f}}) - o;
+        };
+        const glm::vec3 middle = space.position(shape.at), normal = space.smoothNormal(shape.at);
+        // The arm in 3D, in the middle's triangle, turned into the smooth
+        // tangent plane by the least turn that takes the triangle's normal
+        // to the smooth one (keeping its length: laid across, it was
+        // shortened differently in each triangle, and the corners hopped as
+        // the middle crossed between them).
+        glm::vec3 fx, fy;
+        axes(shape.at.cell, fx, fy);
+        const glm::vec3 inChart = fx * out.arm.x + fy * out.arm.y, face = glm::cross(fx, fy);
+        const glm::vec3 axis = glm::cross(face, normal);
+        const float sine = glm::length(axis), cosine = glm::dot(face, normal);
+        glm::vec3 laid = inChart;
+        if (sine > 1e-7f)
+        {
+            const glm::vec3 k = axis / sine;
+            laid = inChart * cosine + glm::cross(k, inChart) * sine + k * (glm::dot(k, inChart) * (1.0f - cosine));
+        }
+        const float l = glm::length(laid);
+        if (l > 1e-9f)
+        {
+            // Laid out as far as lands it its arm's length along the
+            // surface: as on a sphere bent by the angle between the normals
+            // at the middle and where the walk ended (θ: tan θ / θ).
+            const float turn = std::acos(std::clamp(glm::dot(normal, space.smoothNormal(out.at)), -1.0f, 1.0f));
+            const float reach = turn > 1e-4f ? length * std::tan(std::min(turn, 1.2f)) / std::min(turn, 1.2f) : length;
+            const glm::vec3 there = middle + laid * (reach / l);
+            // The surface point whose smooth normal runs through there:
+            // from where the walk ended, moved along the surface by what of
+            // the way there lies across the normal, until still.
+            for (int k = 0; k < 8; k++)
+            {
+                const glm::vec3 p = space.position(out.at), n = space.smoothNormal(out.at);
+                const glm::vec3 off = (there - p) - n * glm::dot(there - p, n);
+                glm::vec3 x, y;
+                axes(out.at.cell, x, y);
+                const Vec2 step = {glm::dot(off, x), glm::dot(off, y)};
+                if (step.lengthSq() < 1e-6f) // within a thousandth of a unit
+                    break;
+                out.at = space.move(out.at, step);
+            }
+            glm::vec3 x, y;
+            axes(out.at.cell, x, y);
+            carried = {glm::dot(laid, x), glm::dot(laid, y)};
+        }
+    }
     const float l = carried.length();
     if (l > 1e-6f)
         carried = carried * (1.0f / l);
@@ -78,13 +142,18 @@ ParticleWorld::ShapeNear &ParticleWorld::placedShape(int shape)
     if (near.placed)
         return near;
     const Shape &s = shapeBodies[shape];
-    near.corners.clear();
+    // Each corner found from where it lay last (if it has been placed).
+    std::vector<ShapePoint> before;
+    before.swap(near.corners);
     near.loopStart.clear();
     for (const std::vector<Vec2> &loop : s.loops)
     {
         near.loopStart.push_back(static_cast<int>(near.corners.size()));
         for (const Vec2 c : loop)
-            near.corners.push_back(placeShapePoint(s, c));
+        {
+            const size_t k = near.corners.size();
+            near.corners.push_back(placeShapePoint(s, c, k < before.size() ? &before[k].at : nullptr));
+        }
     }
     near.loopStart.push_back(static_cast<int>(near.corners.size()));
     near.placed = true;
@@ -174,13 +243,28 @@ void ParticleWorld::pushAt(const Hold &h, Vec2 n, float lambda)
 {
     Shape &s = shapeBodies[h.shape];
     const Vec2 m = turnBack(n, h.turn, false);
-    s.axis = turned(s.axis, s.inverseInertia * cross(h.arm, m) * lambda);
+    const float turn = s.inverseInertia * cross(h.arm, m) * lambda;
+    s.axis = turned(s.axis, turn);
     const Vec2 move = m * (s.inverseMass * lambda);
+    const int cell = s.at.cell;
     if (move.x != 0.0f || move.y != 0.0f)
-    {
         carryAlong(s, move);
+    // Its corners, if placed, carried with it as a rigid body's points
+    // move (the middle's step and the turn at each arm, into each corner's
+    // chart): placed afresh, as the pose places them, once a substep
+    // (moveShapes), or now if the middle crossed into another chart.
+    ShapeNear &near = shapeNear[h.shape];
+    if (!near.placed || s.at.cell != cell)
+    {
+        near.placed = false;
+        return;
     }
-    shapeNear[h.shape].placed = false;
+    for (ShapePoint &c : near.corners)
+    {
+        const Vec2 step = move + perp(c.arm) * turn;
+        c.at = space.move(c.at, turnBy(step, c.turn, false));
+        c.arm = turned(c.arm, turn);
+    }
 }
 
 void ParticleWorld::impulseAt(const Hold &h, Vec2 n, float impulse)
