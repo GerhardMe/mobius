@@ -91,7 +91,7 @@ double layObject(const Surface &surface, LaidShapes::Object &object)
             continue;
         }
         const float drawn = 0.5f * std::fabs(o.area2());
-        surface.fillRegion(object.corners[begin], boundary, fills.back(), drawn);
+        surface.fillRegion(object.corners[begin], boundary, fills.back());
         float area = 0.0f;
         for (const std::array<Surface::Place, 3> &p : fills.back())
         {

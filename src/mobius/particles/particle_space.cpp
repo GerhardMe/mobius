@@ -40,6 +40,8 @@ SurfaceParticleSpace::SurfaceParticleSpace(const Surface &surface, const Surface
         cell.turnSin = chart.turnSin;
         cell.shift = chart.shift;
         cell.twin = chart.twin;
+        cell.mirror = chart.mirror;
+        oneSided = oneSided || chart.mirror[0] || chart.mirror[1] || chart.mirror[2];
         cell.neighbours = surface.neighbours[t];
         cell.origin = o;
         cell.x = x;
@@ -47,26 +49,59 @@ SurfaceParticleSpace::SurfaceParticleSpace(const Surface &surface, const Surface
         cell.inverseDet = std::fabs(det) > 1e-12f ? 1.0f / det : 0.0f;
     }
     meanEdge = surface.triangles.empty() ? 0.0f : edges / static_cast<float>(3 * surface.triangles.size());
-    std::vector<glm::vec3> vertexNormal(surface.positions.size(), glm::vec3(0.0f));
-    for (const std::array<int, 3> &v : surface.triangles)
-    {
-        const glm::vec3 n = glm::cross(surface.positions[v[1]] - surface.positions[v[0]],
-                                       surface.positions[v[2]] - surface.positions[v[0]]); // its length twice the area
-        for (int k : v)
-            vertexNormal[k] += n;
-    }
-    cornerNormals.resize(surface.triangles.size());
+    // Each vertex's normal: its triangles' normals (each its area twice
+    // over) summed, each turned to agree with the first's across the fan
+    // (walked side to side round the vertex, flipped across a mirrored
+    // side: a one-sided surface's seam, where the windings disagree); each
+    // corner's then in its own triangle's sense.
+    std::vector<std::vector<int>> around(surface.positions.size());
     for (size_t t = 0; t < surface.triangles.size(); t++)
-        for (int k = 0; k < 3; k++)
+        for (int v : surface.triangles[t])
+            around[v].push_back(static_cast<int>(t));
+    cornerNormals.resize(surface.triangles.size());
+    std::vector<int> sign(surface.triangles.size(), 0);
+    for (size_t v = 0; v < surface.positions.size(); v++)
+    {
+        if (around[v].empty())
+            continue;
+        std::vector<int> stack = {around[v][0]};
+        sign[around[v][0]] = 1;
+        while (!stack.empty())
         {
-            const glm::vec3 n = vertexNormal[surface.triangles[t][k]];
-            const float l = glm::length(n);
-            cornerNormals[t][k] = l > 0.0f ? n / l : glm::cross(cells[t].x, cells[t].y);
+            const int t = stack.back();
+            stack.pop_back();
+            const std::array<int, 3> &tv = surface.triangles[t];
+            for (int k = 0; k < 3; k++)
+            {
+                const int n = surface.neighbours[t][k];
+                if (n < 0 || sign[n] != 0 || (tv[k] != static_cast<int>(v) && tv[(k + 1) % 3] != static_cast<int>(v)))
+                    continue; // (across a side at v only)
+                sign[n] = surface.charts[t].mirror[k] ? -sign[t] : sign[t];
+                stack.push_back(n);
+            }
         }
+        // (Summed in the triangles' order, as before signs: the same sum
+        // to the bit on a two-sided surface.)
+        glm::vec3 sum(0.0f);
+        for (int t : around[v])
+        {
+            const std::array<int, 3> &tv = surface.triangles[t];
+            const glm::vec3 n = glm::cross(surface.positions[tv[1]] - surface.positions[tv[0]],
+                                           surface.positions[tv[2]] - surface.positions[tv[0]]);
+            sum += sign[t] < 0 ? n * -1.0f : n;
+        }
+        const float l = glm::length(sum);
+        for (int t : around[v])
+        {
+            const int k = surface.triangles[t][0] == static_cast<int>(v) ? 0 : surface.triangles[t][1] == static_cast<int>(v) ? 1 : 2;
+            cornerNormals[t][k] = l > 0.0f ? sum / l * static_cast<float>(sign[t] ? sign[t] : 1) : glm::cross(cells[t].x, cells[t].y);
+            sign[t] = 0; // (for the next vertex's walk)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
-// smoothNormal — see the header.
+// smoothNormal — see the header (in the sense of p's triangle's own normal).
 // ---------------------------------------------------------------------------
 glm::vec3 SurfaceParticleSpace::smoothNormal(SpacePoint p) const
 {
@@ -79,7 +114,7 @@ glm::vec3 SurfaceParticleSpace::smoothNormal(SpacePoint p) const
     return l > 0.0f ? blend / l : glm::cross(f.x, f.y);
 }
 
-SpacePoint SurfaceParticleSpace::move(SpacePoint from, Vec2 v, Vec2 *carry) const
+SpacePoint SurfaceParticleSpace::move(SpacePoint from, Vec2 v, Vec2 *carry, bool *mirrored) const
 {
     // Most moves (a substep's, a correction's) are a hair long and end in
     // the triangle they start in: no walk.
@@ -108,12 +143,13 @@ SpacePoint SurfaceParticleSpace::move(SpacePoint from, Vec2 v, Vec2 *carry) cons
         const float sum = a0 + a1 + a2;
         point = c1 * (a1 / sum) + c2 * (a2 / sum);
     }
-    walkSurfaceRay(walked(), triangle, point, dir, length, [](int, Vec2, Vec2, float, float) { return false; });
+    bool flipped = false;
+    walkSurfaceRay(
+        walked(), triangle, point, dir, length, [](int, Vec2, Vec2, float, float) { return false; }, &flipped);
     if (carry && triangle != from.cell)
-    {
-        const float c = start.dot(dir), s = start.x * dir.y - start.y * dir.x;
-        *carry = {c * carry->x - s * carry->y, s * carry->x + c * carry->y};
-    }
+        *carry = Turn::between(start, dir, flipped).apply(*carry);
+    if (mirrored && flipped)
+        *mirrored = !*mirrored;
     return {triangle, point};
 }
 
@@ -127,11 +163,9 @@ Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b) const
         {
             // Across side k: a's chart to b's is turn then shift; back is
             // the shift taken off, then the turn undone.
-            const Vec2 q = b.p - chart.shift[k];
-            const float c = chart.turnCos[k], s = chart.turnSin[k];
-            return Vec2{c * q.x + s * q.y, -s * q.x + c * q.y} - a.p;
+            return chart.turn(k).undo(b.p - chart.shift[k]) - a.p;
         }
-    Vec2 turn;
+    Turn turn;
     return between(a, b, turn);
 }
 
@@ -170,7 +204,7 @@ bool SurfaceParticleSpace::unfold(int from, int to, Unfold &out) const
     if (hit != kept.found.end())
     {
         out = hit->second;
-        return out.c != 0.0f || out.s != 0.0f;
+        return out.found;
     }
     if (kept.mark.size() != cells.size() || ++kept.search == 0)
     {
@@ -182,7 +216,7 @@ bool SurfaceParticleSpace::unfold(int from, int to, Unfold &out) const
     queue.clear();
     queue.push_back({from, Unfold{}});
     kept.mark[from] = search;
-    Unfold found{0.0f, 0.0f, {0.0f, 0.0f}}; // none: no turn
+    Unfold found{Turn{}, {0.0f, 0.0f}, false};
     for (size_t head = 0; head < queue.size() && queue.size() < static_cast<size_t>(UNFOLD_MOST); head++)
     {
         const Laid u = queue[head];
@@ -193,15 +227,13 @@ bool SurfaceParticleSpace::unfold(int from, int to, Unfold &out) const
             if (n < 0 || chart.twin[k] < 0 || kept.mark[n] == search)
                 continue;
             kept.mark[n] = search;
-            const float c = chart.turnCos[k], sn = chart.turnSin[k];
+            // n's chart into u's (the side's shift taken off, its turn
+            // undone), then on into from's.
+            const Turn back = chart.turn(k).inverse();
             Laid next;
             next.triangle = n;
-            next.into.c = u.into.c * c + u.into.s * sn;
-            next.into.s = u.into.s * c - u.into.c * sn;
-            const Vec2 back = {-(c * chart.shift[k].x + sn * chart.shift[k].y),
-                               -(-sn * chart.shift[k].x + c * chart.shift[k].y)};
-            next.into.shift = Vec2{u.into.c * back.x - u.into.s * back.y, u.into.s * back.x + u.into.c * back.y} +
-                              u.into.shift;
+            next.into.turn = u.into.turn.after(back);
+            next.into.shift = u.into.turn.apply(back.apply(chart.shift[k] * -1.0f)) + u.into.shift;
             if (n == to)
             {
                 found = next.into;
@@ -213,45 +245,49 @@ bool SurfaceParticleSpace::unfold(int from, int to, Unfold &out) const
     }
     kept.found[key] = found;
     out = found;
-    return found.c != 0.0f || found.s != 0.0f;
+    return found.found;
 }
 
-Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b, Vec2 &turn) const
+Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b, Turn &turn) const
 {
-    turn = {1.0f, 0.0f};
+    turn = {};
     if (a.cell == b.cell)
         return b.p - a.p;
     const MeshCell &chart = cells[a.cell];
     for (int k = 0; k < 3; k++)
         if (cells[a.cell].neighbours[k] == b.cell && chart.twin[k] >= 0)
         {
-            const Vec2 q = b.p - chart.shift[k];
-            const float c = chart.turnCos[k], s = chart.turnSin[k];
-            turn = {c, s};
-            return Vec2{c * q.x + s * q.y, -s * q.x + c * q.y} - a.p;
+            turn = chart.turn(k);
+            return turn.undo(b.p - chart.shift[k]) - a.p;
         }
     // Farther: unfolded through the triangles between.
     Unfold u;
     if (unfold(a.cell, b.cell, u))
     {
-        turn = {u.c, -u.s}; // a's chart into b's: the unfolding's turn undone
-        return Vec2{u.c * b.p.x - u.s * b.p.y, u.s * b.p.x + u.c * b.p.y} + u.shift - a.p;
+        turn = u.turn.inverse(); // a's chart into b's: the unfolding's turn undone
+        return u.turn.apply(b.p) + u.shift - a.p;
     }
     return farBetween(a, b, turn);
 }
 
 // ---------------------------------------------------------------------------
 // farBetween — see the header: a's x axis laid into b's plane gives the
-// turn, the 3D offset laid into a's plane the way.
+// turn (on a one-sided surface, a mirror where the two charts' normals face
+// apart: their windings disagree; a two-sided one's far parts may face
+// apart, the wormhole's sheets, and mirror nothing), the 3D offset laid
+// into a's plane the way.
 // ---------------------------------------------------------------------------
-Vec2 SurfaceParticleSpace::farBetween(SpacePoint a, SpacePoint b, Vec2 &turn) const
+Vec2 SurfaceParticleSpace::farBetween(SpacePoint a, SpacePoint b, Turn &turn) const
 {
-    turn = {1.0f, 0.0f};
+    turn = {};
     const MeshCell &fa = cells[a.cell], &fb = cells[b.cell];
     const Vec2 x = {glm::dot(fa.x, fb.x), glm::dot(fa.x, fb.y)};
     const float lx = x.length();
     if (lx > 1e-6f)
-        turn = x * (1.0f / lx);
+    {
+        const Vec2 unit = x * (1.0f / lx);
+        turn = {unit.x, unit.y, oneSided && glm::dot(glm::cross(fa.x, fa.y), glm::cross(fb.x, fb.y)) < 0.0f};
+    }
     const glm::vec3 d = position(b) - position(a);
     const Vec2 flat = {glm::dot(d, fa.x), glm::dot(d, fa.y)};
     const float laid = flat.length(), chord = glm::length(d);
@@ -283,8 +319,7 @@ void SurfaceParticleSpace::link(ChartLink &l, int from, int to) const
         if (cells[from].neighbours[k] == to && chart.twin[k] >= 0)
         {
             l.kind = ChartLink::Side;
-            l.c = chart.turnCos[k];
-            l.s = chart.turnSin[k];
+            l.turn = chart.turn(k);
             l.shift = chart.shift[k];
             return;
         }
@@ -292,30 +327,26 @@ void SurfaceParticleSpace::link(ChartLink &l, int from, int to) const
     if (unfold(from, to, u))
     {
         l.kind = ChartLink::Unfolded;
-        l.c = u.c;
-        l.s = u.s;
+        l.turn = u.turn;
         l.shift = u.shift;
     }
     else
         l.kind = ChartLink::Far;
 }
 
-Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &l) const
+Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b, Turn &turn, const ChartLink &l) const
 {
     switch (l.kind)
     {
     case ChartLink::Same:
-        turn = {1.0f, 0.0f};
+        turn = {};
         return b.p - a.p;
     case ChartLink::Side:
-    {
-        const Vec2 q = b.p - l.shift;
-        turn = {l.c, l.s};
-        return Vec2{l.c * q.x + l.s * q.y, -l.s * q.x + l.c * q.y} - a.p;
-    }
+        turn = l.turn;
+        return l.turn.undo(b.p - l.shift) - a.p;
     case ChartLink::Unfolded:
-        turn = {l.c, -l.s};
-        return Vec2{l.c * b.p.x - l.s * b.p.y, l.s * b.p.x + l.c * b.p.y} + l.shift - a.p;
+        turn = l.turn.inverse();
+        return l.turn.apply(b.p) + l.shift - a.p;
     default:
         return farBetween(a, b, turn);
     }
@@ -328,13 +359,13 @@ void SurfaceParticleSpace::wallsNear(SpacePoint p, float reach, std::vector<Near
     struct Unfolded
     {
         int triangle;
-        float c, s;
+        Turn turn;
         Vec2 shift;
     };
     static constexpr int MOST = 256; // triangles looked at, at most
     Unfolded queue[MOST];
     int head = 0, tail = 0;
-    queue[tail++] = {p.cell, 1.0f, 0.0f, {0.0f, 0.0f}};
+    queue[tail++] = {p.cell, Turn{}, {0.0f, 0.0f}};
     auto seen = [&](int t)
     {
         for (int i = 0; i < tail; i++)
@@ -346,7 +377,7 @@ void SurfaceParticleSpace::wallsNear(SpacePoint p, float reach, std::vector<Near
     {
         const Unfolded u = queue[head++];
         const MeshCell &chart = cells[u.triangle];
-        auto place = [&](Vec2 q) { return Vec2{u.c * q.x - u.s * q.y, u.s * q.x + u.c * q.y} + u.shift; };
+        auto place = [&](Vec2 q) { return u.turn.apply(q) + u.shift; };
         for (int w = walls.start.empty() ? 0 : walls.start[u.triangle];
              !walls.start.empty() && w < walls.start[u.triangle + 1]; w++)
         {
@@ -372,13 +403,10 @@ void SurfaceParticleSpace::wallsNear(SpacePoint p, float reach, std::vector<Near
                 continue;
             if (Vec2::distToSegment(p.p, place(chart.corner[k]), place(chart.corner[(k + 1) % 3])) > reach)
                 continue;
-            // The neighbour's chart into this one's (the side's turn and
-            // shift undone), then into p's.
-            const float c = chart.turnCos[k], s = chart.turnSin[k];
-            const Vec2 back = {-(c * chart.shift[k].x + s * chart.shift[k].y), -(-s * chart.shift[k].x + c * chart.shift[k].y)};
-            // n's q -> this chart: turn by -angle, then + back; then u's turn and shift.
-            const float nc = u.c * c + u.s * s, ns = u.s * c - u.c * s;
-            queue[tail++] = {n, nc, ns, place(back)};
+            // The neighbour's chart into this one's (the side's shift taken
+            // off, its turn undone), then into p's.
+            const Turn back = chart.turn(k).inverse();
+            queue[tail++] = {n, u.turn.after(back), place(back.apply(chart.shift[k] * -1.0f))};
         }
     }
 }

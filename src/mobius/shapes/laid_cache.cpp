@@ -10,7 +10,7 @@ namespace mobius
 // Raised whenever the laying code (Surface's walk, aim and fillRegion,
 // LaidShapes' use of them) changes what it makes, so older files are laid
 // out anew.
-static constexpr uint32_t LAYING_VERSION = 2;
+static constexpr uint32_t LAYING_VERSION = 3;
 static constexpr char MAGIC[8] = {'S', 'A', 'D', 'L', 'A', 'I', 'D', '1'};
 
 // FNV-1a, 64 bits, carried on from h.

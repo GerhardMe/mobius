@@ -106,7 +106,10 @@ public:
 
     // A particle: where it is, its velocity (units/s, in its own chart),
     // 1 / its mass (0: fixed), its radius, its drag (1/s: how quickly the
-    // water slows it), its body, and what it meets (see above).
+    // water slows it), its body, and what it meets (see above). hand: −1
+    // while its chart sees things mirrored against the one it was made in
+    // (it has crossed a one-sided surface's seam an odd number of times):
+    // an angle measured at it is read the other way round.
     struct Particle
     {
         SpacePoint at;
@@ -117,6 +120,7 @@ public:
         int body = -1;
         uint32_t category = 1, mask = ~0u;
         uint32_t gone = 0; // its body removed (removeBody)
+        float hand = 1.0f;
     };
     static constexpr uint32_t WALLS = 1u << 31; // in a mask: meets the walls
 
@@ -235,7 +239,7 @@ public:
     {
         SpacePoint at;
         Vec2 arm;
-        Vec2 turn = {1.0f, 0.0f};
+        Turn turn;
     };
     ShapePoint placeShapePoint(const Shape &shape, Vec2 offset, const SpacePoint *near = nullptr) const;
     // Its corners where they lie now, loop by loop.
@@ -598,38 +602,38 @@ private:
     // reads the word).
     void markStacked();
     // The space's move and between, inline where it is flat.
-    SpacePoint go(SpacePoint from, Vec2 v, Vec2 *carry) const
+    SpacePoint go(SpacePoint from, Vec2 v, Vec2 *carry, bool *mirrored = nullptr) const
     {
-        return space.flat ? SpacePoint{from.cell, from.p + v} : space.move(from, v, carry);
+        return space.flat ? SpacePoint{from.cell, from.p + v} : space.move(from, v, carry, mirrored);
     }
     Vec2 towards(SpacePoint a, SpacePoint b) const { return space.flat ? b.p - a.p : space.between(a, b); }
-    // The same, and the turn from a's chart into b's (cos, sin; none in one
-    // cell): ParticleSpace::between's.
-    Vec2 towards(SpacePoint a, SpacePoint b, Vec2 &turn) const
+    // The same, and the turn from a's chart into b's (none in one cell):
+    // ParticleSpace::between's.
+    Vec2 towards(SpacePoint a, SpacePoint b, Turn &turn) const
     {
         if (space.flat || a.cell == b.cell)
         {
-            turn = {1.0f, 0.0f};
+            turn = {};
             return space.flat ? b.p - a.p : space.between(a, b);
         }
         return space.between(a, b, turn);
     }
     // The same, through a join's link (brought up to date first: see
     // ChartLink).
-    Vec2 towards(SpacePoint a, SpacePoint b, Vec2 &turn, ChartLink &link) const
+    Vec2 towards(SpacePoint a, SpacePoint b, Turn &turn, ChartLink &link) const
     {
         if (space.flat || a.cell == b.cell)
         {
-            turn = {1.0f, 0.0f};
+            turn = {};
             return b.p - a.p;
         }
         if (link.from != a.cell || link.to != b.cell)
             space.link(link, a.cell, b.cell);
         return space.between(a, b, turn, link);
     }
-    // v turned by turn (cos, sin), or back (the inverse), unless same.
-    static Vec2 turnBy(Vec2 v, Vec2 turn, bool same) { return same ? v : Vec2{turn.x * v.x - turn.y * v.y, turn.y * v.x + turn.x * v.y}; }
-    static Vec2 turnBack(Vec2 v, Vec2 turn, bool same) { return same ? v : Vec2{turn.x * v.x + turn.y * v.y, -turn.y * v.x + turn.x * v.y}; }
+    // v turned by turn, or back (the inverse), unless same.
+    static Vec2 turnBy(Vec2 v, const Turn &turn, bool same) { return same ? v : turn.apply(v); }
+    static Vec2 turnBack(Vec2 v, const Turn &turn, bool same) { return same ? v : turn.undo(v); }
     // Moves particle p by v (its chart) without changing its velocity (but
     // turning it into the chart it reaches): a contact's push out of a wall
     // or another particle. Taken as speed (shift), a push from an overlap
@@ -684,7 +688,8 @@ private:
     struct Hold
     {
         int shape;
-        Vec2 arm, turn;
+        Vec2 arm;
+        Turn turn;
     };
     float weightAt(const Hold &h, Vec2 n) const;
     Vec2 velocityAt(const Hold &h) const;

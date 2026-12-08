@@ -17,24 +17,6 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        # geometry-central (meshes as surfaces, geodesics), not in nixpkgs:
-        # built from GitHub, Eigen from nixpkgs (its build would otherwise
-        # download it).
-        geometryCentral = pkgs.stdenv.mkDerivation {
-          pname = "geometry-central";
-          version = "0-unstable-2026-06-13";
-          src = pkgs.fetchFromGitHub {
-            owner = "nmwsharp";
-            repo = "geometry-central";
-            rev = "019669ddabda05e0f71fa3587cfb3c1dadf19cb8";
-            fetchSubmodules = true;
-            hash = "sha256-TFBicphVJybCGgXHAXitQjifO1PlRgBt7B8/efaZR3M=";
-          };
-          nativeBuildInputs = [ pkgs.cmake ];
-          propagatedBuildInputs = [ pkgs.eigen ];
-          cmakeFlags = [ "-DSUITESPARSE=OFF" ];
-        };
-
         # Emscripten wants a writable cache: its prebuilt one copied out of
         # the store (else the system libraries would be built again).
         emCache = dir: ''
@@ -71,14 +53,6 @@
             buildPhase = "cmake --build build -j$NIX_BUILD_CORES";
             installPhase = "cmake --install build";
           };
-        geometryCentralWasm = wasmLibrary {
-          pname = "geometry-central";
-          inherit (geometryCentral) src;
-          cmakeFlags = [
-            "-DSUITESPARSE=OFF"
-            "-DGC_EIGEN_LOCATION=${pkgs.eigen}/include/eigen3"
-          ];
-        };
         pugixmlWasm = wasmLibrary {
           pname = "pugixml";
           inherit (pkgs.pugixml) src;
@@ -86,7 +60,7 @@
       in
       {
         packages = {
-          inherit geometryCentralWasm pugixmlWasm;
+          inherit pugixmlWasm;
         };
 
         devShells.default = pkgs.mkShell {
@@ -96,8 +70,6 @@
             pkg-config
             pugixml
             glm
-            eigen
-            geometryCentral
             perf
 
             # WebAssembly (make wasm): the compiler, and Node to run the check
@@ -106,9 +78,7 @@
           ];
           # Where make wasm finds the libraries built for the web, and the
           # header-only ones.
-          GC_WASM = geometryCentralWasm;
           PUGIXML_WASM = pugixmlWasm;
-          EIGEN_INCLUDE = "${pkgs.eigen}/include/eigen3";
           GLM_INCLUDE = "${pkgs.glm}/include";
           shellHook = emCache "$HOME/.cache/mobius-emscripten" + ''
             echo "Mobius: fast particle physics on curved 2D surfaces"

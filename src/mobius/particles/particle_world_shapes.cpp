@@ -17,9 +17,6 @@ static Vec2 turned(Vec2 v, float angle)
     const float c = std::cos(angle), s = std::sin(angle);
     return {c * v.x - s * v.y, s * v.x + c * v.y};
 }
-// Turns (cos, sin) composed: first b, then a.
-static Vec2 compose(Vec2 a, Vec2 b) { return {a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x}; }
-static Vec2 undone(Vec2 t) { return {t.x, -t.y}; }
 
 // ---------------------------------------------------------------------------
 // addShape, placeShapePoint, shapeCorners — see the header. A point's arm:
@@ -54,8 +51,9 @@ ParticleWorld::ShapePoint ParticleWorld::placeShapePoint(const Shape &shape, Vec
     }
     const Vec2 way = out.arm * (1.0f / length);
     Vec2 carried = way;
+    bool mirrored = false; // the point's chart mirrored against the middle's
     if (space.flat || !near)
-        out.at = go(shape.at, out.arm, &carried);
+        out.at = go(shape.at, out.arm, &carried, &mirrored);
     else
         out.at = *near;
     if (!space.flat)
@@ -89,7 +87,10 @@ ParticleWorld::ShapePoint ParticleWorld::placeShapePoint(const Shape &shape, Vec
             // Laid out as far as lands it its arm's length along the
             // surface: as on a sphere bent by the angle between the normals
             // at the middle and where the walk ended (θ: tan θ / θ).
-            const float turn = std::acos(std::clamp(glm::dot(normal, space.smoothNormal(out.at)), -1.0f, 1.0f));
+            // (|dot|: the two charts' normals may face apart, across a
+            // one-sided surface's seam.)
+            const float turn =
+                std::acos(std::clamp(std::fabs(glm::dot(normal, space.smoothNormal(out.at))), 0.0f, 1.0f));
             const float reach = turn > 1e-4f ? length * std::tan(std::min(turn, 1.2f)) / std::min(turn, 1.2f) : length;
             const glm::vec3 there = middle + laid * (reach / l);
             // The surface point whose smooth normal runs through there:
@@ -109,12 +110,15 @@ ParticleWorld::ShapePoint ParticleWorld::placeShapePoint(const Shape &shape, Vec
             glm::vec3 x, y;
             axes(out.at.cell, x, y);
             carried = {glm::dot(laid, x), glm::dot(laid, y)};
+            // Mirrored where the point's chart faces apart from the
+            // middle's (near enough on a shape's span: across a seam).
+            mirrored = glm::dot(glm::cross(x, y), face) < 0.0f;
         }
     }
     const float l = carried.length();
     if (l > 1e-6f)
         carried = carried * (1.0f / l);
-    out.turn = {way.dot(carried), cross(way, carried)};
+    out.turn = Turn::between(way, carried, mirrored);
     return out;
 }
 
@@ -194,7 +198,9 @@ ParticleWorld::ShapeNear &ParticleWorld::placedShape(int shape)
 
 // ---------------------------------------------------------------------------
 // carryAlong — see the header: the axis carried by the walk into the cell
-// reached, kept a unit, and the velocity turned with it by a unit turn,
+// reached, kept a unit, and the velocity turned with it by a unit turn
+// (after a mirror where the walk crossed a one-sided surface's seam: the
+// hand and the spin then flipped),
 // only when it crossed (a carry's rounding, taken at every crossing, shrank
 // the axis and the velocity with it: a shape lost 0.9% of its energy in
 // 10 s on flat ground; turned every substep by a turn a hair over 1, one
@@ -204,7 +210,8 @@ void ParticleWorld::carryAlong(Shape &s, Vec2 v) const
 {
     const Vec2 before = s.axis;
     const int cell = s.at.cell;
-    s.at = go(s.at, v, &s.axis);
+    bool mirrored = false;
+    s.at = go(s.at, v, &s.axis, &mirrored);
     if (s.at.cell == cell)
         return; // the same chart: nothing to turn
     const float l = s.axis.length();
@@ -214,8 +221,18 @@ void ParticleWorld::carryAlong(Shape &s, Vec2 v) const
         return;
     }
     s.axis = s.axis * (1.0f / l);
-    const Vec2 turn = {before.dot(s.axis), cross(before, s.axis)};
-    s.velocity = compose(turn * (1.0f / turn.length()), s.velocity);
+    Turn turn = Turn::between(before, s.axis, mirrored);
+    const float unit = 1.0f / Vec2{turn.c, turn.s}.length();
+    turn.c *= unit;
+    turn.s *= unit;
+    s.velocity = turn.apply(s.velocity);
+    // Across a one-sided surface's seam the chart sees the shape mirrored:
+    // its drawing's y the other way from its axis, its spin the other way.
+    if (mirrored)
+    {
+        s.hand = -s.hand;
+        s.spin = -s.spin;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +352,7 @@ void ParticleWorld::solveShapeJoint(Constraint &c, float h)
     if (shapeBodies[c.c].gone)
         return;
     const ShapePoint at = constraintPoint(c);
-    Vec2 turn;
+    Turn turn;
     const Vec2 d = towards(p.at, at.at, turn, c.link[0]);
     const float length = d.length();
     if (length < 1e-6f)
@@ -363,18 +380,18 @@ void ParticleWorld::solveShapeAngle(Constraint &c, float h)
         return;
     const ShapePoint at = constraintPoint(c);
     const Hold hold = {c.c, at.arm, at.turn};
-    Vec2 toI, toK;
+    Turn toI, toK;
     const bool sameI = at.at.cell == pj.at.cell, sameK = pk.at.cell == pj.at.cell;
     const Vec2 u = towards(pj.at, at.at, toI, c.link[0]), w = towards(pj.at, pk.at, toK, c.link[1]);
     const float uu = u.lengthSq(), ww = w.lengthSq();
     if (uu < 1e-10f || ww < 1e-10f)
         return;
     constexpr float PI = static_cast<float>(M_PI);
-    float turn = std::atan2(cross(u, w), u.dot(w)) - c.last;
+    float turn = pj.hand * std::atan2(cross(u, w), u.dot(w)) - c.last;
     turn -= turn > PI ? 2.0f * PI : turn < -PI ? -2.0f * PI : 0.0f;
     c.last += turn;
     const float error = c.last - c.rest;
-    const Vec2 gi = perp(u) * (-1.0f / uu), gk = perp(w) * (1.0f / ww), gj = (gi + gk) * -1.0f;
+    const Vec2 gi = perp(u) * (-pj.hand / uu), gk = perp(w) * (pj.hand / ww), gj = (gi + gk) * -1.0f;
     const float gl = gi.length();
     const Vec2 way = gl > 0.0f ? turnBy(gi * (1.0f / gl), toI, sameI) : Vec2{0.0f, 0.0f};
     const float wi = gl > 0.0f ? weightAt(hold, way) * gl * gl : 0.0f;
@@ -525,7 +542,7 @@ void ParticleWorld::collideShapeWalls(int shape)
                 placed.sideCorners[c].clear();
                 cornersNear(a.at, (b.arm - a.arm).length() + radius + 2.0f * margin, placed.sideCorners[c]);
             }
-            Vec2 turn;
+            Turn turn;
             const Vec2 side = towards(a.at, b.at, turn);
             const float lengthSq = side.lengthSq();
             if (lengthSq < 1e-12f)
@@ -542,7 +559,7 @@ void ParticleWorld::collideShapeWalls(int shape)
                     continue;
                 Vec2 normal = distance > 1e-6f ? away * (1.0f / distance) : perp(side).normalized() * -1.0f;
                 const Hold hold = {shape, a.arm + (b.arm - a.arm) * s,
-                                   s < 0.5f ? a.turn : compose(undone(turn), b.turn)};
+                                   s < 0.5f ? a.turn : turn.inverse().after(b.turn)};
                 const float w = weightAt(hold, normal);
                 if (w <= 0.0f)
                     continue;
@@ -569,7 +586,8 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
     const ShapeNear &near = placedShape(shape);
     const size_t n = near.corners.size();
     const float reach = p.radius + shapeBodies[shape].radius;
-    std::vector<Vec2> to(n), turns(n);
+    std::vector<Vec2> to(n);
+    std::vector<Turn> turns(n);
     for (size_t c = 0; c < n; c++)
         to[c] = towards(p.at, near.corners[c].at, turns[c]);
     float best = 0.0f, bestS = 0.0f;
@@ -600,7 +618,7 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
                                          : perp(to[bestNext] - to[bestC]).normalized() * -1.0f;
     const int end = bestS < 0.5f ? bestC : bestNext;
     const Hold hold = {shape, near.corners[bestC].arm + (near.corners[bestNext].arm - near.corners[bestC].arm) * bestS,
-                       compose(undone(turns[end]), near.corners[end].turn)};
+                       turns[end].inverse().after(near.corners[end].turn)};
     const float wp = p.inverseMass, w = wp + weightAt(hold, normal);
     if (w <= 0.0f)
         return;
@@ -634,7 +652,8 @@ void ParticleWorld::collideShapeShape(int a, int b)
             const ShapePoint point = placedShape(x).corners[k];
             const ShapeNear &other = placedShape(y);
             const size_t n = other.corners.size();
-            std::vector<Vec2> to(n), turns(n);
+            std::vector<Vec2> to(n);
+    std::vector<Turn> turns(n);
             for (size_t c = 0; c < n; c++)
                 to[c] = towards(point.at, other.corners[c].at, turns[c]);
             float best = 0.0f, bestS = 0.0f;
@@ -666,7 +685,7 @@ void ParticleWorld::collideShapeShape(int a, int b)
             const int end = bestS < 0.5f ? bestC : bestNext;
             const Hold mine = {x, point.arm, point.turn};
             const Hold theirs = {y, other.corners[bestC].arm + (other.corners[bestNext].arm - other.corners[bestC].arm) * bestS,
-                                 compose(undone(turns[end]), other.corners[end].turn)};
+                                 turns[end].inverse().after(other.corners[end].turn)};
             const float w = weightAt(mine, normal) + weightAt(theirs, normal);
             if (w <= 0.0f)
                 continue;

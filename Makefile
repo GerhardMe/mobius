@@ -6,15 +6,15 @@
 #                   in the dev shell): libmobius-wasm.a and mobius-check.js,
 #                   run by Node (node mobius-check.js scene.json out.png)
 #
-# The library and its check need geometry-central (with Eigen), GLM and
-# pugixml, nothing else: the physics runs on the CPU.
+# The library and its check need GLM and pugixml, nothing else: the
+# physics runs on the CPU, the surface code is its own.
 
 CXX := g++
 AR := ar
 CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -pthread
-LIB_INCLUDES := $(shell pkg-config --cflags pugixml glm eigen3) -Isrc
+LIB_INCLUDES := $(shell pkg-config --cflags pugixml glm) -Isrc
 TOOL_INCLUDES := $(LIB_INCLUDES)
-TOOL_LDFLAGS := $(shell pkg-config --libs pugixml) -lgeometry-central -pthread
+TOOL_LDFLAGS := $(shell pkg-config --libs pugixml) -pthread
 
 BUILD_DIR := build
 LIB := libmobius.a
@@ -31,14 +31,14 @@ HEADERS := $(shell find src tools -name '*.hpp')
 
 # WebAssembly: the library with threads on Web Workers (-pthread; the pool
 # started with the program, so no thread waits for the page's event loop
-# to start). The libraries built for the web come from the dev shell (GC_WASM,
-# PUGIXML_WASM: flake.nix). Its check, mobius-check.js, runs in Node
+# to start). pugixml built for the web comes from the dev shell
+# (PUGIXML_WASM: flake.nix). Its check, mobius-check.js, runs in Node
 # (NODERAWFS: the real files).
 EMXX := em++
 WASM_FLAGS := -std=c++17 -O2 -pthread
-WASM_INCLUDES := -I$(GC_WASM)/include -I$(PUGIXML_WASM)/include -I$(EIGEN_INCLUDE) -I$(GLM_INCLUDE) -Isrc
+WASM_INCLUDES := -I$(PUGIXML_WASM)/include -I$(GLM_INCLUDE) -Isrc
 WASM_LINK := -pthread -sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency -sALLOW_MEMORY_GROWTH=1 \
-	-sSTACK_SIZE=4MB -sEXIT_RUNTIME=1 -L$(GC_WASM)/lib -L$(PUGIXML_WASM)/lib -lgeometry-central -lpugixml
+	-sSTACK_SIZE=4MB -sEXIT_RUNTIME=1 -L$(PUGIXML_WASM)/lib -lpugixml
 WASM_LIB := libmobius-wasm.a
 WASM_CHECK := mobius-check.js
 WASM_LIB_SRCS := $(shell find src -name '*.cpp')

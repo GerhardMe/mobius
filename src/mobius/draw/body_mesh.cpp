@@ -66,6 +66,15 @@ struct Mesher
     {
         fanBy(at, r, corners, units, [&](SpacePoint, glm::vec3) { return colour; });
     }
+    // The surface's normal at a point (its chart's x crossed with y), on the
+    // side of `like` (a path's normal so far: across a one-sided surface's
+    // seam the next chart's faces the other way, and a band's sides would
+    // swap there, twisted into a bow tie).
+    glm::vec3 normalAt(SpacePoint at, glm::vec3 p, glm::vec3 like) const
+    {
+        const glm::vec3 n = normalAt(at, p);
+        return glm::dot(n, like) < 0.0f ? n * -1.0f : n;
+    }
     // The surface's outward normal at a point (its chart's x crossed with y).
     glm::vec3 normalAt(SpacePoint at, glm::vec3 p) const
     {
@@ -81,13 +90,15 @@ struct Mesher
         if (n < 2)
             return;
         std::vector<glm::vec3> p(n), left(n), right(n);
+        glm::vec3 up(0.0f);
         for (size_t m = 0; m < n; m++)
             p[m] = space.position(path[m]);
         for (size_t m = 0; m < n; m++)
         {
             const size_t before = closed ? (m + n - 1) % n : (m > 0 ? m - 1 : 0);
             const size_t after = closed ? (m + 1) % n : std::min(m + 1, n - 1);
-            const glm::vec3 across = normalizedOrZero(glm::cross(normalAt(path[m], p[m]), p[after] - p[before]));
+            up = m == 0 ? normalAt(path[m], p[m]) : normalAt(path[m], p[m], up);
+            const glm::vec3 across = normalizedOrZero(glm::cross(up, p[after] - p[before]));
             left[m] = raised(p[m] + across * half, units);
             right[m] = raised(p[m] - across * half, units);
         }
@@ -117,11 +128,12 @@ struct Mesher
             p[m] = space.position(along[m]);
         if (ahead(p[0]) <= look.cam.nearZ || ahead(p[2]) <= look.cam.nearZ)
             return;
-        glm::vec3 left[3], right[3];
+        glm::vec3 left[3], right[3], up(0.0f);
         Rgba c[3];
         for (int m = 0; m < 3; m++)
         {
-            const glm::vec3 across = normalizedOrZero(glm::cross(normalAt(along[m], p[m]), p[std::min(m + 1, 2)] - p[std::max(m - 1, 0)]));
+            up = m == 0 ? normalAt(along[m], p[m]) : normalAt(along[m], p[m], up);
+            const glm::vec3 across = normalizedOrZero(glm::cross(up, p[std::min(m + 1, 2)] - p[std::max(m - 1, 0)]));
             left[m] = raised(p[m] + across * half[m], units);
             right[m] = raised(p[m] - across * half[m], units);
             c[m] = colourAt(along[m], p[m]);
@@ -147,11 +159,12 @@ struct Mesher
         if (ahead(p[0]) <= look.cam.nearZ || ahead(p[2]) <= look.cam.nearZ)
             return;
         const float units = (look.bodyLift + look.layerStep) * r;
-        glm::vec3 left[3], right[3];
+        glm::vec3 left[3], right[3], up(0.0f);
         for (int m = 0; m < 3; m++)
         {
             const glm::vec3 way = p[std::min(m + 1, 2)] - p[std::max(m - 1, 0)];
-            const glm::vec3 across = normalizedOrZero(glm::cross(normalAt(along[m], p[m]), way));
+            up = m == 0 ? normalAt(along[m], p[m]) : normalAt(along[m], p[m], up);
+            const glm::vec3 across = normalizedOrZero(glm::cross(up, way));
             const float half = 0.5f * std::max(look.joinShare * r, look.linePixels * static_cast<float>(look.sampling) *
                                                                        std::max(ahead(p[m]), look.cam.nearZ) / look.cam.focal);
             left[m] = raised(p[m] + across * half, units);
