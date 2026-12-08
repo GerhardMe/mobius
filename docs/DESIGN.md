@@ -99,9 +99,8 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`, plan 12):
 - **A pose:** a middle (the drawing's middle of mass) and the way its
   drawing's x axis lies there, a velocity and a spin, the drawing's mass
   and turning inertia. Its outline's corners are offsets from the middle in
-  its own frame, each placed by walking the surface from the middle along
-  it (`placeShapePoint`), the walk's turn kept (the middle's chart into the
-  corner's). Nothing holds corners to each other, so nothing fights the
+  its own frame, each placed from the middle (`placeShapePoint`, below),
+  the turn from the middle's chart into the corner's kept. Nothing holds corners to each other, so nothing fights the
   curve: on flat ground it is exactly rigid; over the hump a square of 30
   bends with the surface (its corners' distances off by up to 5% at the
   crest, back to 0.1% after) and keeps its energy to 0.06% (corners held
@@ -127,11 +126,24 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`, plan 12):
   most (each corner seen from there, the sides straight in its chart).
   Candidates: the shapes against every particle and shape by their 3D
   distance within reach, once a step.
-- **Cone points:** a mesh's curvature sits at its vertices, so a corner's
-  walk passing a vertex on one side lands apart from one passing on the
-  other: a square of 30 sliding over the hump's crest has corners that
-  hop by up to 0.43 units as their walks sweep over vertices (energy
-  untouched). A finer mesh makes the hops smaller; open.
+- **Placing a corner smoothly.** A walk along the arm is exact but not
+  continuous: a mesh's curvature sits at its vertices, so a walk passing
+  a vertex on one side lands apart from one on the other, and a square of
+  30 sliding over the hump's crest had corners hopping by up to 0.43
+  units. So on a surface the arm is turned into the smooth tangent plane
+  at the middle (`smoothNormal`: each triangle's corners' normals blended;
+  the least turn that takes the triangle's normal to it, keeping the
+  arm's length), laid out as far as lands it its length along the surface
+  (tan θ / θ, θ the turn of the normal from the middle to where the walk
+  ends: right on a sphere), and the corner is the surface point whose
+  smooth normal runs through there (moved to from the walk's end, or from
+  where the corner lay a moment ago). Now the largest step a corner makes
+  as the square slides by hundredths is 0.042 units, once, as the middle
+  crosses between triangles (laid across instead of turned, 0.069;
+  dropped to the nearest point, 0.1, and 14% short); a frame's worst
+  change 0.24% (was 3.6%); on flat ground it is the walk exactly. A push
+  carries the corners with it (the middle's step and the turn at each
+  arm); placed afresh once a substep. The same cost as walking.
 - A circle stays one particle as large as it (uniform: nothing turns to
   show).
 

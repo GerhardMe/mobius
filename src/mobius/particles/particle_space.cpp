@@ -1,6 +1,7 @@
 #include "mobius/particles/particle_space.hpp"
 #include "mobius/surface/surface_ray.hpp"
 #include <glm/geometric.hpp>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <unordered_map>
@@ -46,6 +47,36 @@ SurfaceParticleSpace::SurfaceParticleSpace(const Surface &surface, const Surface
         cell.inverseDet = std::fabs(det) > 1e-12f ? 1.0f / det : 0.0f;
     }
     meanEdge = surface.triangles.empty() ? 0.0f : edges / static_cast<float>(3 * surface.triangles.size());
+    std::vector<glm::vec3> vertexNormal(surface.positions.size(), glm::vec3(0.0f));
+    for (const std::array<int, 3> &v : surface.triangles)
+    {
+        const glm::vec3 n = glm::cross(surface.positions[v[1]] - surface.positions[v[0]],
+                                       surface.positions[v[2]] - surface.positions[v[0]]); // its length twice the area
+        for (int k : v)
+            vertexNormal[k] += n;
+    }
+    cornerNormals.resize(surface.triangles.size());
+    for (size_t t = 0; t < surface.triangles.size(); t++)
+        for (int k = 0; k < 3; k++)
+        {
+            const glm::vec3 n = vertexNormal[surface.triangles[t][k]];
+            const float l = glm::length(n);
+            cornerNormals[t][k] = l > 0.0f ? n / l : glm::cross(cells[t].x, cells[t].y);
+        }
+}
+
+// ---------------------------------------------------------------------------
+// smoothNormal — see the header.
+// ---------------------------------------------------------------------------
+glm::vec3 SurfaceParticleSpace::smoothNormal(SpacePoint p) const
+{
+    const MeshCell &f = cells[p.cell];
+    const Vec2 c1 = f.corner[1], c2 = f.corner[2];
+    const float w1 = (p.p.x * c2.y - p.p.y * c2.x) * f.inverseDet, w2 = (c1.x * p.p.y - c1.y * p.p.x) * f.inverseDet;
+    const std::array<glm::vec3, 3> &n = cornerNormals[p.cell];
+    const glm::vec3 blend = n[0] * (1.0f - w1 - w2) + n[1] * w1 + n[2] * w2;
+    const float l = glm::length(blend);
+    return l > 0.0f ? blend / l : glm::cross(f.x, f.y);
 }
 
 SpacePoint SurfaceParticleSpace::move(SpacePoint from, Vec2 v, Vec2 *carry) const

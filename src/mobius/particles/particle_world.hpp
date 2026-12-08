@@ -200,16 +200,17 @@ public:
     const std::vector<Shape> &shapes() const { return shapeBodies; }
     std::vector<Shape> &shapes() { return shapeBodies; }
     // A point of a shape: an offset in its frame placed as its corners are
-    // (walked from the middle), its arm (the offset in the middle's chart)
-    // and the turn (cos, sin) from the middle's chart into the chart of
-    // the point reached.
+    // (from the middle), its arm (the offset in the middle's chart) and the
+    // turn (cos, sin) from the middle's chart into the chart of the point
+    // reached; near, if given, where it lay a moment ago (found from there,
+    // not walked to: a corner placed again each substep).
     struct ShapePoint
     {
         SpacePoint at;
         Vec2 arm;
         Vec2 turn = {1.0f, 0.0f};
     };
-    ShapePoint placeShapePoint(const Shape &shape, Vec2 offset) const;
+    ShapePoint placeShapePoint(const Shape &shape, Vec2 offset, const SpacePoint *near = nullptr) const;
     // Its corners where they lie now, loop by loop.
     std::vector<std::vector<SpacePoint>> shapeCorners(int shape) const;
     // Removes a body: its constraints and the springs on it gone, its

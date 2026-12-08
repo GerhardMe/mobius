@@ -81,6 +81,10 @@ public:
     // The vector from a to b, in a's chart: the way and the distance along
     // the space (b near a: a few particle spacings).
     virtual Vec2 between(SpacePoint a, SpacePoint b) const = 0;
+    // The surface's normal at p, smooth across it (each triangle's corners'
+    // normals blended by where p lies). Here (a space that does not say):
+    // the chart's own up.
+    virtual glm::vec3 smoothNormal(SpacePoint) const { return {0.0f, 0.0f, 1.0f}; }
     // The same, and the turn (cos, sin) that takes a vector in a's chart
     // into b's (what carried does): one question instead of three, for
     // the solver, which turns each correction into its particle's chart.
@@ -195,6 +199,7 @@ public:
     const std::vector<MeshCell> &mesh() const { return cells; }
     const SurfaceWalls &wallList() const { return walls; }
     void wallsNear(SpacePoint p, float reach, std::vector<NearWall> &out) const override;
+    glm::vec3 smoothNormal(SpacePoint p) const override;
     // A cell's typical size: the mesh's mean edge length (a join long
     // against it has room to flip; see ParticleSpace::cellSize).
     float cellSize() const override { return meanEdge; }
@@ -219,6 +224,9 @@ private:
     unsigned serial;
     const SurfaceWalls &walls;
     std::vector<MeshCell> cells;
+    // Per cell, its corners' normals (the triangles round each vertex
+    // weighed by their area): smoothNormal's.
+    std::vector<std::array<glm::vec3, 3>> cornerNormals;
     float meanEdge; // the mesh's mean edge length (see cellSize)
     // The cells as walkSurfaceRay asks for a mesh: charts[t], neighbours[t].
     struct Charts

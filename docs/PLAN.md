@@ -36,7 +36,7 @@ the agent writes its plan here, then stops.
 | ~~12c. Contacts with particles and walls~~ (done) | Opus | — | — |
 | ~~12d. Shapes meeting shapes~~ (done) | Opus | — | — |
 | ~~12b. Drawn on the surface~~ (done; a shape's skin of pieces left) | Simple, Opus reviews | — | — |
-| 12e. Cone points: corners hopping over the mesh's vertices | Opus | yes | — |
+| ~~12e. Cone points: corners hopping over the mesh's vertices~~ (done) | Opus | — | — |
 
 Done lately: `tools/compare.sh` (2026-12-06); the GPU taken out
 (2026-12-08, below).
@@ -253,6 +253,11 @@ And the shapes' energy drift (DESIGN.md, Shapes).
   a finer mesh (the hops shrink with the angle each vertex holds), or a
   walk that turns smoothly through curvature spread over the triangles
   round a vertex. Report and propose before changing the walk.
+  Done (2026-12-08, the user's go): corners placed along the smooth normal
+  instead (DESIGN.md, Shapes): the largest step 0.042 units (was 0.43), a
+  frame's worst change 0.24% (was 3.6%), energy and the hits' momentum
+  as before, the cost the same (timed against the commit before, in
+  turn). Particles' moves untouched.
 
 ## Parked
 
