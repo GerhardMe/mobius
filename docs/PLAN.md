@@ -33,8 +33,8 @@ the agent writes its plan here, then stops.
 | --- | --- | --- | --- |
 | ~~T2. Numbers that pass or fail 12~~ (measured: below) | Opus | — | — |
 | ~~12a. The pose on the CPU~~ (done) | Opus | — | — |
-| 12c. Contacts with particles and walls (in; its checks left) | Opus | no | — |
-| 12d. Shapes meeting shapes (in; its checks left) | Opus | no | — |
+| ~~12c. Contacts with particles and walls~~ (done) | Opus | — | — |
+| ~~12d. Shapes meeting shapes~~ (done) | Opus | — | — |
 | 12b. Drawn on the surface | Simple, Opus reviews | no | — |
 | 12e. Cone points: corners hopping over the mesh's vertices | Opus | yes | — |
 
@@ -198,10 +198,23 @@ shapes.json (a triangle over the hump at 29.8 of 30 units/s, a plank
 spun off a pillar, a crate struck by a lattice) and shapes-stack.json (a
 triangle into a pile of squares against a frozen wall: pushed, one
 knocked loose, nothing through anything) by their timelines and
-pictures. Left of 12c and 12d's checks: momentum and turn through a hit
-measured, the throat, the open edge, a square dropped onto a triangle's
-side, two planks crossed at speed. Not drawn by `meshBodies` yet (12b),
-nor grabbed (after 12).
+pictures. Not drawn by `meshBodies` yet (12b), nor grabbed (after 12).
+
+12c and 12d checked (2026-12-08), each case alone on the plane (a scratch
+program summing momentum and turning momentum in 3D, and the worst
+overlap of a shape with anything): a square into a lattice, squares
+head-on (energy −49%: equal masses, inelastic) and glancing, a square into
+a triangle's side, planks crossed at 120 units/s: momentum and turning
+momentum kept to 0.001%, no overlap at any time; a square of 16 down the
+throat (energy kept, corners within 0.24%) and one into the open edge
+(bounced back). As scenes: `shapes-hits.json`, `shapes-throat.json`.
+Found on the way: a shape's middle that landed exactly on a mesh vertex
+stopped there for good (the walk through a corner had left it a hair
+outside its triangle, and a walk from outside goes nowhere; particles
+could too): `move` puts such a point back inside first. creature-edge's
+and drift's timelines changed with it (drift by hairs after t 7;
+creature-edge, a creature stacked on the open edge, chaotic either way).
+And the shapes' energy drift (DESIGN.md, Shapes).
 
 - **12a. The pose on the CPU, alone.** A shape body as a pose (no
   particles' joins); its points placed by walks; moved and turned, no

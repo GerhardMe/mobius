@@ -1,0 +1,17 @@
+{
+  "surface": "plane.obj",
+  "scale": 800.0,
+  "map": [800, 800],
+  "duration": 4,
+  "moments": [0, 1.5, 2.5, 3, 4],
+  "bodies": [
+    { "name": "square at lattice", "shape": "square", "size": 30, "structure": "shape", "place": [103.1, 113.3], "rotation": 0.0, "speed": 40 },
+    { "name": "lattice", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4, "place": [200, 100], "rotation": 0.0, "material": "rigid" },
+    { "name": "square glancing", "shape": "square", "size": 20, "structure": "shape", "place": [403.3, 117.7], "rotation": 0.0, "speed": 30 },
+    { "name": "square glanced", "shape": "square", "size": 20, "structure": "shape", "place": [501.7, 106.1], "rotation": 0.0 },
+    { "name": "triangle", "shape": "triangle", "size": 60, "structure": "shape", "place": [201.7, 456.1], "rotation": 0.0 },
+    { "name": "square at triangle", "shape": "square", "size": 20, "structure": "shape", "place": [202.9, 353.7], "rotation": 1.5708, "speed": 30 },
+    { "name": "plank across", "shape": "square", "size": 8, "height": 60, "structure": "shape", "place": [403.1, 603.7], "rotation": 0.0, "speed": 120 },
+    { "name": "plank along", "shape": "square", "size": 8, "height": 60, "structure": "shape", "place": [523.3, 482.9], "rotation": 1.5708, "speed": 120 }
+  ]
+}

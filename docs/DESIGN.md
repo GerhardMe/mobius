@@ -107,8 +107,16 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`, plan 12):
   crest, back to 0.1% after) and keeps its energy to 0.06% (corners held
   by distances: +59%).
 - **Moving:** the middle moves as a particle does, the axis carried by the
-  walk and kept a unit (its rounding, taken at every crossing, drained
-  0.9% of a shape's energy in 10 s); the velocity turned with it.
+  walk and kept a unit, the velocity turned with it by a unit turn, only
+  when the middle crosses into another triangle (the carry's rounding
+  drained 0.9% of a shape's energy in 10 s; a turn a hair over 1, taken
+  every substep, added 0.3%). Alone, a shape's energy is kept to 0.000%,
+  flat or over the hump; through hits (a lattice struck, squares head-on
+  and glancing, one into a triangle's side, planks crossed at 120
+  units/s) momentum and turning momentum are kept to 0.001%, and nothing
+  overlaps (`shapes-hits.json`). A square of 16 goes down the throat
+  with its energy kept and its corners within 0.24%; one into the open
+  edge bounces off it (`shapes-throat.json`).
 - **Contacts** push at a point, moving and turning the whole by where it
   lands (XPBD for rigid bodies: weight 1/M + (r × n)² / I, r the point's
   arm in the middle's chart, n brought back through the walk's turn), as
@@ -368,6 +376,12 @@ spacing leave the body empty (below).
   carried along the walk into the posed point's chart.
 
 ## Lessons of the surface and the physics
+
+- **A walk through a corner can end a hair outside its triangle** (the
+  side's slack lets a ray through a corner into either neighbour), and a
+  walk from outside finds no side to leave by: whatever started there
+  stayed (a shape whose middle landed exactly on a vertex, its steps
+  exact binary fractions). `move` puts such a point back inside first.
 
 - **Way and turn from one unfolding.** Two particles' way and the turn
   between their charts must agree, or a join's corrections do work of
