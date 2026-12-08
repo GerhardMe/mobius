@@ -110,7 +110,8 @@ public:
     // A frame of unit vectors along the triangle at a place, for laying
     // things on it at true size: x the way the UV layout's +u runs there, y
     // at right angles to it, on the side −v runs (a map's +y, which runs
-    // down the layout).
+    // down the layout); without a layout, the world's +x laid onto the
+    // triangle (frame in surface.cpp).
     void frame(const Place &place, glm::vec3 &x, glm::vec3 &y) const;
     // Walks from a place along the surface: a geodesic, straight on each
     // triangle and on across its edges as if the next lay flat beside it,

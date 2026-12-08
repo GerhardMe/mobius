@@ -161,6 +161,7 @@ struct Scene
     {
         std::shared_ptr<const BodySpec> spec;
         std::vector<std::array<SpacePoint, 3>> triangles;
+        std::vector<int> elements; // per triangle, a drawn shape's element (its colour; none: empty)
         std::vector<std::vector<SpacePoint>> outline;
         std::vector<std::pair<int, SurfaceWalls::Wall>> walls;
     };
@@ -171,7 +172,7 @@ struct Scene
     std::vector<std::vector<SurfaceWalls::Wall>> loadedWalls;
     // Freezes a body of world (made with spec) where it lies: its
     // outline (the edges of its triangles that only one has; a shape's
-    // corners) as walls; the caller removes the body. Unfreeze: a frozen one's walls taken away.
+    // drawing's pieces' outlines, as drawn, or without one its corners) as walls; the caller removes the body. Unfreeze: a frozen one's walls taken away.
     void freeze(const ParticleWorld &world, const ParticleBody &body, std::shared_ptr<const BodySpec> spec);
     // The same for a spec alone (a saved map's frozen shape): made in a
     // world of its own, frozen there.
