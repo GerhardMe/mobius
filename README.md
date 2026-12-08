@@ -30,7 +30,7 @@ map maker built on it), which came out of the game Displaced.
 | `tools/data/` | the checks' surfaces, drawings and scenes (test data: Mobius ships none; programs bring their own) |
 
 How it works, and what was learned building it: `docs/DESIGN.md`. What
-comes next: `docs/PLAN.md`.
+is parked: `docs/PLAN.md`.
 
 ## Build
 

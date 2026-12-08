@@ -69,7 +69,7 @@ namespace mobius
 // mask holds the other's category, and a particle meets the walls if its
 // mask holds WALLS.
 //
-// Shapes (addShape): rigid bodies that are not particles (docs/PLAN.md, 12):
+// Shapes (addShape): rigid bodies that are not particles (docs/DESIGN.md, Shapes):
 // a pose (a middle on the surface and the way its drawing's x axis lies
 // there), a velocity and a spin, the drawing's mass and turning inertia,
 // and its outline's corners as offsets from the middle in its own frame.
@@ -93,7 +93,7 @@ class ParticleWorld
 {
 public:
     explicit ParticleWorld(const ParticleSpace &space)
-        : space(space), longJoin(KEPT_JOIN_CELLS * space.cellSize())
+        : space(space)
     {
     }
 
@@ -441,42 +441,6 @@ public:
     // the flat level.
     float distanceFloor = SURFACE_DISTANCE_COMPLIANCE;
     float angleFloor = SURFACE_ANGLE_COMPLIANCE;
-    // Joins longer than this (level units) keep their chart link and carry
-    // it as their particles move (solveDistance): a join as long as this
-    // against the cells spans enough of them that the search between its
-    // ends has room to take another path, which jolts the measure by up to
-    // a unit each time an end crosses a cell (10a, 10b). Short joins are
-    // measured as before, the shortest way searched each time the cells
-    // change, so nothing that never jolts changes. From the space's cells
-    // (ParticleSpace::cellSize); 0 where there are none (the flat level).
-    float longJoin;
-    // What makes a join long, in cells (see longJoin): three — a shape's
-    // joins are four and more across (a triangle of side 60 over the
-    // hump's seven-unit cells), and the lattices' four-unit joins are
-    // under two, where the search has no room to take another path (the
-    // ordinary scenes' timelines stay the same line for line).
-    static constexpr float KEPT_JOIN_CELLS = 3.0f;
-    // The most a kept join's measure may sit over the searched way before
-    // its link is searched afresh (solveDistance): past this the path the
-    // link holds has gone the long way round (a cone point passed between
-    // the particles), not the surface's doing (the strain of a shape over
-    // the hump wanders by more, and the search's own answers differ by
-    // hairs between near-equal paths: both well under this). A measure
-    // under the searched way is left: the straight line to the unfolded
-    // other end cutting short across the link's strip (left open, 10b).
-    static constexpr float KEPT_OVER = 0.002f;
-    // How far a kept join's link is eased towards the searched one each
-    // substep (solveDistance). Carried alone, a link follows the way its
-    // two ends went, and where they went over a curve apart (a shape's side
-    // over the hump) the link comes out turned by the curvature between
-    // their paths: back on flat ground a triangle's side measured 53.1 (its
-    // rest) while it was 59.9, and grew. Eased, the drift is pulled out
-    // and the search's jumps are smoothed; searched outright each substep,
-    // they pumped the shape's energy (+90%). Slower eases jolt less: at
-    // this one a triangle of corner particles of side 60 over the hump kept
-    // its sides within 2.5% (was 14%), its energy peaking at +59%
-    // (measured, 2026-12-08, before shapes became a pose).
-    static constexpr float LINK_EASE = 0.001f;
     // Substeps per step: more keep stiff shapes stiffer (each constraint is
     // solved once a substep): at 32 a rigid lattice thrown at a wall at
     // 150 units/s stretches 0.1% at worst (18% at 8).
@@ -631,30 +595,6 @@ private:
         }
         if (link.from != a.cell || link.to != b.cell)
             space.link(link, a.cell, b.cell);
-        return space.between(a, b, turn, link);
-    }
-    // The same, for a join that keeps its link: the link carried over to
-    // the cells it now measures between when it can be (its measure then
-    // does not jump as an end crosses a cell; see carryLink), searched
-    // afresh when it cannot. Only a long join (longJoin) calls this way;
-    // the rest measure as the one above, so nothing that never jolts
-    // changes.
-    Vec2 towards(SpacePoint a, SpacePoint b, Vec2 &turn, ChartLink &link, bool keep) const
-    {
-        if (space.flat || a.cell == b.cell)
-        {
-            turn = {1.0f, 0.0f};
-            return b.p - a.p;
-        }
-        if (link.from != a.cell || link.to != b.cell)
-        {
-            const ChartLink was = link;
-            if (!keep || !space.carryLink(link, a.cell, b.cell))
-            {
-                link = was;
-                space.link(link, a.cell, b.cell);
-            }
-        }
         return space.between(a, b, turn, link);
     }
     // v turned by turn (cos, sin), or back (the inverse), unless same.

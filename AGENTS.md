@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Mobius: fast particle physics on curved 2D surfaces (C++17), on the CPU, as a library. Pulled out of Saddle (`~/workspaces/saddle`, the sandbox built on it), which came out of the game Displaced (`~/workspaces/displaced`). Read, in order: `README.md`, `docs/DESIGN.md` (how the engine works and the lessons learned: read before changing the physics or the surface), `docs/PLAN.md` (what is still to be done).
+Mobius: fast particle physics on curved 2D surfaces (C++17), on the CPU, as a library. Pulled out of Saddle (`~/workspaces/saddle`, the sandbox built on it), which came out of the game Displaced (`~/workspaces/displaced`). Read, in order: `README.md`, `docs/DESIGN.md` (how the engine works and the lessons learned: read before changing the physics or the surface), `docs/PLAN.md` (what is parked; nothing is open).
 
 ## Build, check
 

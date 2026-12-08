@@ -4,7 +4,7 @@ How Mobius's engine works, why it is built so, and what was learned
 building it. It was pulled out of Saddle (`github.com/GerhardMe/saddle`, at
 53afcb1; Saddle's map view, editor and program are not part of it), which
 came out of the game Displaced (its `docs/CURVED_SPACE.md`, stage E, has
-the early history). What is still to be done is in `docs/PLAN.md`.
+the early history). What is parked: `docs/PLAN.md`.
 
 ## The surface
 
@@ -94,7 +94,7 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
 
 ### Shapes (`particles/particle_world_shapes.cpp`)
 
-Rigid bodies that are not particles (`ParticleWorld::Shape`, plan 12):
+Rigid bodies that are not particles (`ParticleWorld::Shape`):
 
 - **A pose:** a middle (the drawing's middle of mass) and the way its
   drawing's x axis lies there, a velocity and a spin, the drawing's mass
@@ -240,27 +240,16 @@ sides, neighbours and frame in one record):
 - **Links.** Each join keeps how its other particles' charts lie in the one
   it measures from (`ChartLink`), worked out again only when one of them is
   in another triangle (about 0.35% of its measures).
-- **Long joins** (past `longJoin`, three cells across) keep their link and
-  **carry** it as their particles cross cells (`carryLink`: the side each
-  end crossed composed onto the link, as `move` carries a crossing vector),
-  so the measure does not jump where the shortest way would change.
-  - A carried measure is checked against the searched way: one over it past
-    `KEPT_OVER` (a five-hundredth of the rest) has gone the long way round
-    a cone point, and is searched afresh.
-  - One *under* the searched way (the straight line cutting short across
-    the link's strip, at the hump's apex) is left: the body rides the
-    crossing out squashed, smoothly; re-searching there jolts worse. Open:
-    measuring the shortest way *within* the strip would fix it without a
-    jump.
-  - A carried link follows the way its two ends went: where they went
-    over a curve apart, it comes out turned by the curvature between their
-    paths, and stays so (a triangle's side back on flat ground measured at
-    rest while 13% longer, and growing). So each substep it is eased a
-    thousandth of the way towards the searched link (`LINK_EASE`): the
-    drift is pulled out, the search's jumps smoothed. Searched outright,
-    the jumps pumped a shape's energy +90%; eased, its sides keep within
-    2.5% but its energy still peaks at +59% over the hump. Long joins on a
-    curve stay rough: what plan 12's pose avoids.
+- **Long joins** (several cells across) measure roughly on a curve: the
+  search's shortest way between their ends changes as an end crosses a
+  cell, and the measure jumps. Carrying a join's link along with its ends
+  instead (tried for the corner-particle shapes, 2026-12) followed the way
+  the ends went, and came out turned by the curvature between their
+  paths (a triangle's side read at rest while 13% long, and growing);
+  easing it back towards the search kept the sides but pumped the
+  energy (+59%). Taken out with those shapes: rigid shapes are poses, and
+  no body here has a join over three cells (lattices' are a fraction of
+  one). The history: `git show 5edf663:src/mobius/particles/`.
 
 Measured on the CPU (Displaced, hump map, ~300 particles): the surface's
 geometry was over half the cost; the fast `move`, `between` with the turn,
@@ -328,7 +317,9 @@ keeps its triangles (to outline it when selected, to freeze it).
   material's radius and set in by it so the rounded sides lie on the
   drawing's; it never breaks. Corners held by distances (2n − 3 of them,
   no angles) were exact on flat ground and rough on a curve, the mesh's
-  measure of a long way not consistent from place to place (plan, T2).
+  measure of a long way not consistent from place to place (Long joins):
+  a triangle of 60 over the hump gained up to 59% energy; as a pose it
+  keeps it to 0.000%.
 
 ## Laying drawings as walls (`shapes/`)
 
@@ -427,8 +418,7 @@ spacing leave the body empty (below).
   the compliance floor, and shapes as a pose).
 - **`between` far across a curve jumps** as an end crosses a cell (its
   unfolding takes another path): up to 1.2 units at 30 across the hump's
-  crest. Long joins measured by it jolt; kept links carry the measure
-  instead.
+  crest. Long joins measured by it jolt (see Long joins).
 - **What bent space does:** a body pushed over a gentle hump goes over it,
   bent aside (30–50 units over 300) as geodesics are, its strain under 1%.
   A nearly rigid lattice pushed into a wormhole's throat is turned back at
