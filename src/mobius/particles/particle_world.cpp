@@ -12,7 +12,7 @@ static float cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
 static Vec2 perp(Vec2 v) { return {-v.y, v.x}; } // v turned a quarter counter-clockwise
 
 // ---------------------------------------------------------------------------
-// addParticle, addDistance, addAngle, addPin, addEdge, removeConstraint,
+// addParticle, addDistance, addAngle, addPin, removeConstraint,
 // setApart, addSpring — see the header. Rests are measured as the constraints will
 // measure them.
 // ---------------------------------------------------------------------------
@@ -48,12 +48,6 @@ int ParticleWorld::addAngle(int i, int j, int k, float compliance, float damping
 int ParticleWorld::addPin(int a, SpacePoint target, float compliance)
 {
     return keep({Kind::Pin, a, -1, -1, 0.0f, compliance, target});
-}
-
-int ParticleWorld::addEdge(int a, int b)
-{
-    edges.push_back({a, b});
-    return static_cast<int>(edges.size()) - 1;
 }
 
 int ParticleWorld::keep(const Constraint &c)
@@ -275,6 +269,15 @@ void ParticleWorld::removeBody(int body)
             p.category = p.mask = 0;
             p.gone = true;
         }
+    for (Shape &s : shapeBodies)
+        if (s.body == body)
+        {
+            s.inverseMass = s.inverseInertia = 0.0f;
+            s.velocity = {0.0f, 0.0f};
+            s.spin = 0.0f;
+            s.category = s.mask = 0;
+            s.gone = true;
+        }
 }
 
 void ParticleWorld::setApart(int bodyA, int bodyB, bool keepApart)
@@ -421,6 +424,12 @@ void ParticleWorld::stopBody(int body)
         if (points[i].body == body && !points[i].gone)
             stopped.push_back({static_cast<int>(i), {0.0f, 0.0f}, points[i].inverseMass});
     setMotion(stopped);
+    for (Shape &s : shapeBodies)
+        if (s.body == body)
+        {
+            s.velocity = {0.0f, 0.0f};
+            s.spin = 0.0f;
+        }
 }
 
 void ParticleWorld::stepAlone(const std::vector<int> &bodies, float dt)
@@ -434,8 +443,24 @@ void ParticleWorld::stepAlone(const std::vector<int> &bodies, float dt)
             letGo.push_back({static_cast<int>(i), points[i].velocity, points[i].inverseMass});
         }
     setMotion(held);
+    // The other bodies' shapes held still likewise, and given back.
+    std::vector<Shape> kept;
+    for (Shape &s : shapeBodies)
+    {
+        kept.push_back(s);
+        if (std::find(bodies.begin(), bodies.end(), s.body) == bodies.end())
+            s.inverseMass = s.inverseInertia = 0.0f;
+    }
     step(dt);
     setMotion(letGo);
+    for (size_t k = 0; k < shapeBodies.size(); k++)
+        if (std::find(bodies.begin(), bodies.end(), shapeBodies[k].body) == bodies.end())
+        {
+            shapeBodies[k].inverseMass = kept[k].inverseMass;
+            shapeBodies[k].inverseInertia = kept[k].inverseInertia;
+            shapeBodies[k].velocity = kept[k].velocity;
+            shapeBodies[k].spin = kept[k].spin;
+        }
 }
 
 // ---------------------------------------------------------------------------
@@ -462,6 +487,23 @@ void ParticleWorld::gatherNearby(float stepTime)
         fastest = std::max(fastest, p.velocity.length());
         widest = std::max(widest, p.radius);
     }
+    // A shape's points move as fast as its middle and its turn at its
+    // farthest corner.
+    shapeNear.resize(shapeBodies.size());
+    for (size_t k = 0; k < shapeBodies.size(); k++)
+    {
+        const Shape &s = shapeBodies[k];
+        float far = 0.0f;
+        for (const std::vector<Vec2> &loop : s.loops)
+            for (const Vec2 c : loop)
+                far = std::max(far, c.length());
+        shapeNear[k].reach = far + s.radius;
+        shapeNear[k].placed = false;
+        if (s.gone)
+            continue;
+        fastest = std::max(fastest, s.velocity.length() + std::fabs(s.spin) * far);
+        widest = std::max(widest, s.radius);
+    }
     margin = std::max(1.0f, std::min(2.0f * fastest * stepTime, MARGIN_RADII * widest));
     nearby.resize(points.size());
     for (size_t i = 0; i < points.size(); i++)
@@ -471,28 +513,66 @@ void ParticleWorld::gatherNearby(float stepTime)
         if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS))
             space.wallsNear(points[i].at, points[i].radius + margin, nearby[i].walls);
     }
-    // Each edge's walls' corners: from each end, as far as the edge's
-    // middle (a corner nearer the other end is that end's) and its
-    // thickness, and twice the margin (both ends may move).
-    edgeCorners.resize(edges.size());
-    std::vector<float> edgeLength(edges.size(), 0.0f);
-    for (size_t e = 0; e < edges.size(); e++)
+    // Each shape's corners' walls, and its sides' walls' corners (from the
+    // side's first corner, as far as the side and its thickness, and twice
+    // the margin).
+    for (size_t k = 0; k < shapeBodies.size(); k++)
     {
-        const Particle &a = points[edges[e].a], &b = points[edges[e].b];
-        EdgeCorners &near = edgeCorners[e];
-        near.corners[0].clear();
-        near.corners[1].clear();
-        near.cell[0] = a.at.cell;
-        near.cell[1] = b.at.cell;
-        edgeLength[e] = towards(a.at, b.at).length();
-        near.reach = 0.5f * edgeLength[e] + std::max(a.radius, b.radius) + 2.0f * margin;
-        if (a.gone || b.gone || a.inverseMass + b.inverseMass <= 0.0f || !(a.mask & WALLS))
+        const Shape &s = shapeBodies[k];
+        ShapeNear &near = placedShape(static_cast<int>(k));
+        const size_t n = near.corners.size();
+        near.walls.assign(n, {});
+        near.sideCell.assign(n, -1);
+        near.sideCorners.assign(n, {});
+        if (s.gone || s.inverseMass + s.inverseInertia <= 0.0f || !(s.mask & WALLS))
             continue;
-        cornersNear(a.at, near.reach, near.corners[0]);
-        cornersNear(b.at, near.reach, near.corners[1]);
+        for (size_t c = 0; c < n; c++)
+        {
+            near.walls[c].cell = near.corners[c].at.cell;
+            space.wallsNear(near.corners[c].at, s.radius + margin, near.walls[c].walls);
+        }
+        for (size_t l = 0; l + 1 < near.loopStart.size(); l++)
+            for (int c = near.loopStart[l]; c < near.loopStart[l + 1]; c++)
+            {
+                const int next = c + 1 < near.loopStart[l + 1] ? c + 1 : near.loopStart[l];
+                const float side = (near.corners[next].arm - near.corners[c].arm).length();
+                near.sideCell[c] = near.corners[c].at.cell;
+                cornersNear(near.corners[c].at, side + s.radius + 2.0f * margin, near.sideCorners[c]);
+            }
     }
     pairs.clear();
-    edgePairs.clear();
+    // The shapes against the particles and each other: those whose 3D
+    // distance (never more than along the surface) is within their reaches.
+    shapeParticles.clear();
+    shapePairs.clear();
+    for (size_t k = 0; k < shapeBodies.size(); k++)
+    {
+        const Shape &s = shapeBodies[k];
+        if (s.gone)
+            continue;
+        const glm::vec3 at = space.position(s.at);
+        for (size_t i = 0; i < points.size(); i++)
+        {
+            const Particle &p = points[i];
+            if (p.gone || s.inverseMass + s.inverseInertia + p.inverseMass <= 0.0f || !meetsShape(static_cast<int>(k), p))
+                continue;
+            const float reach = shapeNear[k].reach + p.radius + 2.0f * margin;
+            const glm::vec3 d = space.position(p.at) - at;
+            if (glm::dot(d, d) < reach * reach)
+                shapeParticles.push_back({static_cast<int>(k), static_cast<int>(i)});
+        }
+        for (size_t j = k + 1; j < shapeBodies.size(); j++)
+        {
+            const Shape &o = shapeBodies[j];
+            if (o.gone || s.inverseMass + s.inverseInertia + o.inverseMass + o.inverseInertia <= 0.0f ||
+                !shapesMeet(static_cast<int>(k), static_cast<int>(j)))
+                continue;
+            const float reach = shapeNear[k].reach + shapeNear[j].reach + 2.0f * margin;
+            const glm::vec3 d = space.position(o.at) - at;
+            if (glm::dot(d, d) < reach * reach)
+                shapePairs.push_back({static_cast<int>(k), static_cast<int>(j)});
+        }
+    }
     const size_t n = points.size();
     if (n < 2)
         return;
@@ -550,57 +630,6 @@ void ParticleWorld::gatherNearby(float stepTime)
 
         }
     }
-    // The particles near each edge: those within its reach at some point of
-    // it lie in an ellipse round its ends (in 3D, which is never longer
-    // than along the space: |P − A| + |P − B| at most its length, a tenth
-    // more for the bend of the chart it is measured in, and twice the
-    // reach, and four margins as the three move), found among the cubes
-    // round the segment between its ends as far as that ellipse's
-    // half-width (or every particle, should those be more cubes than
-    // particles), in index order.
-    for (size_t e = 0; e < edges.size(); e++)
-    {
-        const Edge &edge = edges[e];
-        const Particle &a = points[edge.a], &b = points[edge.b];
-        if (a.gone || b.gone)
-            continue;
-        const float thick = std::max(a.radius, b.radius);
-        const float longest = 1.1f * edgeLength[e] + 4.0f * margin;
-        const glm::vec3 A = where[edge.a], B = where[edge.b];
-        const float chord = glm::length(B - A), sum = longest + 2.0f * (widest + thick);
-        const float half = 0.5f * std::sqrt(std::max(0.0f, sum * sum - chord * chord));
-        const glm::ivec3 low = glm::ivec3(glm::floor((glm::min(A, B) - half) / cube));
-        const glm::ivec3 high = glm::ivec3(glm::floor((glm::max(A, B) + half) / cube));
-        const glm::ivec3 span = high - low + 1;
-        candidates.clear();
-        if (static_cast<double>(span.x) * span.y * span.z > static_cast<double>(n))
-            for (size_t k = 0; k < n; k++)
-                candidates.push_back(static_cast<uint32_t>(k));
-        else
-        {
-            for (int x = low.x; x <= high.x; x++)
-                for (int y = low.y; y <= high.y; y++)
-                    for (int z = low.z; z <= high.z; z++)
-                    {
-                        const glm::ivec3 c(x, y, z);
-                        const uint32_t bk = bucket(c);
-                        for (uint32_t k = start[bk]; k < start[bk + 1]; k++)
-                            if (cubeOf[sorted[k]] == c)
-                                candidates.push_back(sorted[k]);
-                    }
-            std::sort(candidates.begin(), candidates.end());
-        }
-        for (const uint32_t k : candidates)
-        {
-            const Particle &p = points[k];
-            if (static_cast<int>(k) == edge.a || static_cast<int>(k) == edge.b ||
-                p.inverseMass + a.inverseMass + b.inverseMass <= 0.0f || !meetsEdge(static_cast<int>(k), edge))
-                continue;
-            const float ellipse = longest + 2.0f * (p.radius + thick);
-            if (glm::length(where[k] - A) + glm::length(where[k] - B) < ellipse)
-                edgePairs.push_back({static_cast<int>(e), static_cast<int>(k)});
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -617,7 +646,7 @@ void ParticleWorld::cornersNear(SpacePoint p, float reach, std::vector<Vec2> &ou
 }
 
 // ---------------------------------------------------------------------------
-// meet, meetsEdge — see the header.
+// meet — see the header.
 // ---------------------------------------------------------------------------
 bool ParticleWorld::meet(int i, int j) const
 {
@@ -633,21 +662,19 @@ bool ParticleWorld::meet(int i, int j) const
     return std::find(joined[i].begin(), joined[i].end(), j) == joined[i].end();
 }
 
-bool ParticleWorld::meetsEdge(int k, const Edge &e) const
-{
-    return points[k].body != points[e.a].body && meet(k, e.a);
-}
-
 // ---------------------------------------------------------------------------
 // substep — one substep of h seconds (see the header): drag and motion, the
 // constraints once each, the contacts (their corrections changing the
-// velocities as they go: shift), then the walls' bounce.
+// velocities as they go: shift), then the walls' bounce; the shapes moved
+// with the particles, their contacts after the particles'.
 // ---------------------------------------------------------------------------
 void ParticleWorld::substep(float h, float ahead)
 {
     substepTime = h;
     pullSprings(h);
     moveParticles(points, h);
+    if (!shapeBodies.empty())
+        moveShapes(h);
     solveAll(h);
     if (anyBroken.load(std::memory_order_relaxed))
         breakApart();
@@ -657,8 +684,8 @@ void ParticleWorld::substep(float h, float ahead)
         if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS))
             collideWalls(static_cast<int>(i));
     collideParticles();
-    if (!edges.empty())
-        collideEdges();
+    if (!shapeBodies.empty())
+        collideShapes();
     if (!obstacles.empty() && space.flat)
         collideObstacles(ahead);
     bounce();
@@ -1106,137 +1133,6 @@ void ParticleWorld::collideParticles()
         {
             a.velocity = a.velocity - nA * (closing * wa / (wa + wb));
             b.velocity = b.velocity + nB * (closing * wb / (wa + wb));
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// collideEdges — each particle of the step's edge pairs that overlaps its
-// edge (both ends seen from the particle: the edge a straight segment in
-// its chart; as thick as its ends' radii in step along it), pushed apart
-// from the edge's nearest point, as collideParticles pushes two particles
-// but with the edge's side shared by its ends by where along it the point
-// falls (s from a: a takes 1 − s of it, b s; XPBD's weights: the particle
-// w, the ends w (1 − s)², w s²), so a blow near one end turns the body;
-// the speed at which they still close taken off likewise (inelastic,
-// momentum kept); a particle on the edge itself pushed out to its left.
-// Then each edge against the walls' corners.
-// ---------------------------------------------------------------------------
-void ParticleWorld::collideEdges()
-{
-    for (const auto &[e, k] : edgePairs)
-    {
-        Particle &p = points[k], &a = points[edges[e].a], &b = points[edges[e].b];
-        Vec2 turnA, turnB;
-        const Vec2 A = towards(p.at, a.at, turnA), B = towards(p.at, b.at, turnB);
-        const Vec2 ab = B - A;
-        const float lengthSq = ab.lengthSq();
-        const float s = lengthSq > 1e-12f ? std::clamp(-A.dot(ab) / lengthSq, 0.0f, 1.0f) : 0.0f;
-        const Vec2 away = (A + ab * s) * -1.0f; // from the edge's nearest point to p
-        const float distance = away.length();
-        const float reach = p.radius + a.radius * (1.0f - s) + b.radius * s;
-        if (distance >= reach)
-            continue;
-        const float wp = p.inverseMass, wa = a.inverseMass * (1.0f - s), wb = b.inverseMass * s;
-        const float w = wp + wa * (1.0f - s) + wb * s;
-        if (w <= 0.0f)
-            continue;
-        // On the edge itself: out to its left (or, the edge of no length,
-        // as from a particle at one point with its end).
-        const Vec2 n = distance >= 1e-6f ? away * (1.0f / distance)
-                       : lengthSq > 1e-12f ? perp(ab).normalized()
-                                           : apartWay(edges[e].a, k);
-        const bool sameA = a.at.cell == p.at.cell, sameB = b.at.cell == p.at.cell;
-        const Vec2 nA = turnBy(n, turnA, sameA), nB = turnBy(n, turnB, sameB);
-        const float push = (reach - distance) / w;
-        place(p, n * (wp * push));
-        place(a, nA * (-wa * push));
-        place(b, nB * (-wb * push));
-        // The speed at which they still close (the edge's at that point, its
-        // ends' in step, turned into p's chart): taken off.
-        const Vec2 edgeVelocity = turnBack(a.velocity, turnA, sameA) * (1.0f - s) + turnBack(b.velocity, turnB, sameB) * s;
-        const float closing = edgeVelocity.dot(n) - p.velocity.dot(n);
-        if (closing > 0.0f)
-        {
-            const float impulse = closing / w;
-            p.velocity = p.velocity + n * (wp * impulse);
-            a.velocity = a.velocity - nA * (wa * impulse);
-            b.velocity = b.velocity - nB * (wb * impulse);
-        }
-    }
-    for (size_t e = 0; e < edges.size(); e++)
-        if (!edgeCorners[e].corners[0].empty() || !edgeCorners[e].corners[1].empty() ||
-            points[edges[e].a].at.cell != edgeCorners[e].cell[0] || points[edges[e].b].at.cell != edgeCorners[e].cell[1])
-            collideEdgeCorners(static_cast<int>(e));
-}
-
-// ---------------------------------------------------------------------------
-// collideEdgeCorners — the edge against the walls' corners found near each
-// end (asked again for an end that has crossed into another cell's chart),
-// the edge measured from that end (the other end as it sees it): a corner
-// inside the edge's thickness pushes it out as a particle's push does, the
-// ends sharing it by where along the edge it falls (the walls do not
-// move), the speed into the corner there taken off (no bounce, no
-// friction: a corner is a point); after a push the edge is measured again,
-// so a corner met twice (two walls end there) pushes once.
-// ---------------------------------------------------------------------------
-void ParticleWorld::collideEdgeCorners(int edge)
-{
-    EdgeCorners &near = edgeCorners[edge];
-    const int ends[2] = {edges[edge].a, edges[edge].b};
-    for (int side = 0; side < 2; side++)
-    {
-        Particle &o = points[ends[side]], &t = points[ends[1 - side]];
-        if (o.gone || t.gone || o.inverseMass + t.inverseMass <= 0.0f || !(o.mask & WALLS))
-            return;
-        if (near.cell[side] != o.at.cell)
-        {
-            near.cell[side] = o.at.cell;
-            near.corners[side].clear();
-            cornersNear(o.at, near.reach, near.corners[side]);
-        }
-        const int cell = o.at.cell;
-        Vec2 turn;
-        Vec2 D = towards(o.at, t.at, turn); // the edge, from o
-        for (const Vec2 corner : near.corners[side])
-        {
-            const Vec2 c = corner - o.at.p;
-            const float lengthSq = D.lengthSq();
-            const float s = lengthSq > 1e-12f ? std::clamp(c.dot(D) / lengthSq, 0.0f, 1.0f) : 0.0f;
-            const Vec2 away = D * s - c; // from the corner to the edge's nearest point
-            const float distance = away.length();
-            const float reach = o.radius * (1.0f - s) + t.radius * s;
-            if (distance >= reach)
-                continue;
-            Vec2 n;
-            if (distance > 1e-6f)
-                n = away * (1.0f / distance);
-            else
-            {
-                // On the edge itself: out the side the edge came from.
-                n = perp(D).normalized();
-                if (n.dot(o.velocity) < 0.0f)
-                    n = n * -1.0f;
-            }
-            const float wo = o.inverseMass * (1.0f - s), wt = t.inverseMass * s;
-            const float w = wo * (1.0f - s) + wt * s;
-            if (w <= 0.0f)
-                continue;
-            const bool same = o.at.cell == t.at.cell;
-            const Vec2 nT = turnBy(n, turn, same);
-            const float push = (reach - distance) / w;
-            const float into = (o.velocity * (1.0f - s) + turnBack(t.velocity, turn, same) * s).dot(n);
-            place(o, n * (wo * push));
-            place(t, nT * (wt * push));
-            if (into < 0.0f)
-            {
-                const float impulse = -into / w;
-                o.velocity = o.velocity + n * (wo * impulse);
-                t.velocity = t.velocity + nT * (wt * impulse);
-            }
-            if (o.at.cell != cell) // pushed into another chart: the rest next substep
-                break;
-            D = towards(o.at, t.at, turn);
         }
     }
 }

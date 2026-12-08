@@ -22,7 +22,7 @@ map maker built on it), which came out of the game Displaced.
 | `src/mobius/mobius.hpp` | the front: one include for what a program needs |
 | `src/mobius/core/` | small shared things: 2D vectors, a thread pool, a JSON reader |
 | `src/mobius/surface/` | the mesh as a surface: a flat chart per triangle, geodesic rays, picking (a ray against it), walls |
-| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes, `Grab` (a body held by a pointer), skins (`Skin`: a body's drawing moved with it, `posePoint` with its turn), jointed bodies (`JointedBody`: rigid parts and limbs from an SVG; `bendLimb`, `holdLimbTip`; how they are numbered: `docs/DESIGN.md`) |
+| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes, rigid shapes (`Shape`: a pose, its corners walked from its middle), `Grab` (a body held by a pointer), skins (`Skin`: a body's drawing moved with it, `posePoint` with its turn), jointed bodies (`JointedBody`: rigid parts and limbs from an SVG; `bendLimb`, `holdLimbTip`; how they are numbered: `docs/DESIGN.md`) |
 | `src/mobius/shapes/` | SVG drawings laid onto the surface as bodies or walls (cached in `.cache/`) |
 | `src/mobius/scene/` | scene files (JSON): a surface and bodies on it |
 | `src/mobius/draw/` | the bodies as triangles for a host to draw (`meshBodies`, `BodyLook`) |

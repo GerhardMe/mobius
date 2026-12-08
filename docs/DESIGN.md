@@ -91,14 +91,41 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   speed the particle came in with. Taken as speed (XPBD's way), a push out
   of an overlap came out as overlap / substep time (1/1,920 s), and freed
   particles flew off at thousands of units/s.
-- **Edges** (`addEdge`: a capsule of two particles' radii between them,
-  used by shape bodies). A particle of another body is measured against it
-  in the particle's chart (both ends by `between`), pushed from the nearest
-  point, the edge's share split between its ends by where the point falls
-  (so the body turns); each edge meets the walls' corners near its ends.
-  Candidates come from the same grid, after the particle pairs, so a world
-  without edges steps as before. CPU only: a world with edges steps on the
-  CPU. To be replaced by the shapes' pose (plan, 12).
+
+### Shapes (`particles/particle_world_shapes.cpp`)
+
+Rigid bodies that are not particles (`ParticleWorld::Shape`, plan 12):
+
+- **A pose:** a middle (the drawing's middle of mass) and the way its
+  drawing's x axis lies there, a velocity and a spin, the drawing's mass
+  and turning inertia. Its outline's corners are offsets from the middle in
+  its own frame, each placed by walking the surface from the middle along
+  it (`placeShapePoint`), the walk's turn kept (the middle's chart into the
+  corner's). Nothing holds corners to each other, so nothing fights the
+  curve: on flat ground it is exactly rigid; over the hump a square of 30
+  bends with the surface (its corners' distances off by up to 5% at the
+  crest, back to 0.1% after) and keeps its energy to 0.06% (corners held
+  by distances: +59%).
+- **Moving:** the middle moves as a particle does, the axis carried by the
+  walk and kept a unit (its rounding, taken at every crossing, drained
+  0.9% of a shape's energy in 10 s); the velocity turned with it.
+- **Contacts** push at a point, moving and turning the whole by where it
+  lands (XPBD for rigid bodies: weight 1/M + (r × n)² / I, r the point's
+  arm in the middle's chart, n brought back through the walk's turn), as
+  particles' do: the push moves it, the speed still closing is taken off.
+  Each corner (round, of the shape's radius) meets the walls (with
+  friction and bounce, as a particle); each side the walls' corners; a
+  particle or another shape's corner meets the outline's side it overlaps
+  most (each corner seen from there, the sides straight in its chart).
+  Candidates: the shapes against every particle and shape by their 3D
+  distance within reach, once a step.
+- **Cone points:** a mesh's curvature sits at its vertices, so a corner's
+  walk passing a vertex on one side lands apart from one passing on the
+  other: a square of 30 sliding over the hump's crest has corners that
+  hop by up to 0.43 units as their walks sweep over vertices (energy
+  untouched). A finer mesh makes the hops smaller; open.
+- A circle stays one particle as large as it (uniform: nothing turns to
+  show).
 
 ### Stacked particles
 
@@ -251,16 +278,14 @@ keeps its triangles (to outline it when selected, to freeze it).
   lies along the body, not along the triangle it starts in.
 - **Frozen** (`"frozen": 1`): walls in its shape, never a body
   (`Scene::freeze`: the outline's edges walked along the surface from
-  particle to particle; instant, no geodesic laying).
-- **Shape bodies** (`addParticleShape`, `"structure": "shape"`; to be
-  replaced by a pose, plan 12): not filled; the outline's corners
-  (simplified) are its particles, set in by their radius, its sides edges;
-  it never breaks. Its mass sits at the corners, weighted so its middle is
-  the drawing's; its turning inertia is the corners' (a triangle's four
-  times the drawing's, a square's three: no hidden middle particle). Joined just
-  rigid (a 2-tree: 2n − 3 distances, no angles): more joins than that have
-  no shape that keeps them all on a curve, and fight. A circle is one
-  particle as large as it.
+  particle to particle, or a shape's corners; instant, no geodesic
+  laying).
+- **Shape bodies** (`addShapeBody`, `"structure": "shape"`): a shape (see
+  Shapes), its outline's outer loops simplified, each corner round of the
+  material's radius and set in by it so the rounded sides lie on the
+  drawing's; it never breaks. Corners held by distances (2n − 3 of them,
+  no angles) were exact on flat ground and rough on a curve, the mesh's
+  measure of a long way not consistent from place to place (plan, T2).
 
 ## Laying drawings as walls (`shapes/`)
 
@@ -350,11 +375,11 @@ spacing leave the body empty (below).
   way and a projected-axes turn.
 - **Curvature fights rigidity.** A flat shape cannot lie on a dome
   unstretched; rigid constraints that cannot all be kept gain energy (hence
-  the compliance floor, just-rigid shape bodies, and the pose of plan 12).
+  the compliance floor, and shapes as a pose).
 - **`between` far across a curve jumps** as an end crosses a cell (its
   unfolding takes another path): up to 1.2 units at 30 across the hump's
-  crest. Long joins and edges measured by it jolt; kept links carry the
-  measure instead.
+  crest. Long joins measured by it jolt; kept links carry the measure
+  instead.
 - **What bent space does:** a body pushed over a gentle hump goes over it,
   bent aside (30–50 units over 300) as geodesics are, its strain under 1%.
   A nearly rigid lattice pushed into a wormhole's throat is turned back at

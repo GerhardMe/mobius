@@ -656,19 +656,15 @@ std::vector<Vec2> simplifyLoop(const std::vector<Vec2> &loop, float tolerance)
 }
 
 // ---------------------------------------------------------------------------
-// addParticleShape — see the header. The corners' masses: weights w as
-// even as can be (the least change from all 1) whose middle is the
-// drawing's (Σ w (p − c) = 0; a weight below 0 held at 0 and the rest
-// found again), scaled to the mass. A corner is never massless (a
-// massless particle is a fixed one): at least a thousandth of an even
-// share.
+// addShapeBody — see the header. Its frame: the drawing's axes x, y in
+// centre's chart (y counter-clockwise of x, or clockwise: hand −1); its
+// middle walked there from centre, the axis carried along.
 // ---------------------------------------------------------------------------
-ParticleFill addParticleShape(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
-                              float tolerance, float mass, const ParticleMaterial &m, Vec2 x, Vec2 y, int body)
+ParticleBody addShapeBody(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
+                          float tolerance, float mass, const ParticleMaterial &m, Vec2 x, Vec2 y)
 {
-    auto chart = [&](Vec2 p) { return x * p.x + y * p.y; };
-    ParticleFill fill;
-    fill.body = body >= 0 ? body : world.addBody();
+    ParticleBody made;
+    made.body = world.addBody();
     const ShapeArea drawn = shapeArea(loops);
     // The outer loops, simplified, counter-clockwise, their corners set in.
     std::vector<std::vector<Vec2>> outer;
@@ -701,139 +697,28 @@ ParticleFill addParticleShape(ParticleWorld &world, SpacePoint centre, const std
         }
         outer.push_back(in);
     }
-    std::vector<Vec2> points;
-    for (const std::vector<Vec2> &loop : outer)
-        points.insert(points.end(), loop.begin(), loop.end());
-    if (points.size() < 3 || drawn.area <= 0.0f)
-        return fill;
-    // The weights (see above).
+    if (outer.empty() || drawn.area <= 0.0f)
+        return made;
+    ParticleWorld::Shape shape;
     const Vec2 c = drawn.middle;
-    const size_t n = points.size();
-    std::vector<float> w(n, 1.0f);
-    std::vector<char> held(n, 0);
-    for (int round = 0; round < 8; round++)
-    {
-        // w = 1 − R λ over those not held, λ from Rᵀ R λ = Rᵀ 1.
-        double a = 0.0, b = 0.0, d = 0.0, rx = 0.0, ry = 0.0;
-        for (size_t i = 0; i < n; i++)
-            if (!held[i])
-            {
-                const Vec2 r = points[i] - c;
-                a += r.x * r.x;
-                b += r.x * r.y;
-                d += r.y * r.y;
-                rx += r.x;
-                ry += r.y;
-            }
-        const double det = a * d - b * b;
-        if (std::fabs(det) < 1e-12)
-            break;
-        const double lx = (d * rx - b * ry) / det, ly = (a * ry - b * rx) / det;
-        bool changed = false;
-        for (size_t i = 0; i < n; i++)
-        {
-            const Vec2 r = points[i] - c;
-            w[i] = held[i] ? 0.0f : static_cast<float>(1.0 - r.x * lx - r.y * ly);
-            if (w[i] < 0.0f)
-            {
-                held[i] = 1;
-                w[i] = 0.0f;
-                changed = true;
-            }
-        }
-        if (!changed)
-            break;
-    }
-    float sumW = 0.0f;
-    for (size_t i = 0; i < n; i++)
-        sumW += w[i];
-    const float scale = mass / sumW;
-    std::vector<int> ids;
-    for (size_t i = 0; i < n; i++)
-    {
-        const float mi = std::max(scale * w[i], 1e-3f * mass / static_cast<float>(n));
-        ids.push_back(world.addParticle(world.space.move(centre, chart(points[i])), m.radius, mi, fill.body, m.drag));
-        fill.particles.push_back(ids.back());
-        fill.rest.push_back(chart(points[i]));
-    }
-    const std::vector<Vec2> &all = points;
-    // Joined as a 2-tree (see the header): the corners' Delaunay triangle
-    // with the most area first, then, while particles are left, a particle
-    // joined to both ends of a join already made: by a Delaunay triangle of
-    // the corners where one has two joined corners and a third not yet in,
-    // else (a concave outline's corners Delaunay leaves out) by the roundest
-    // triangle it makes with any join (its least angle's sine the largest).
-    // The corners' triangles so cover a convex outline whole, which the
-    // skin binds to.
-    const std::vector<std::array<int, 3>> tris = delaunay(points);
-    auto area = [&](int a, int b, int c) { return 0.5f * std::fabs((all[b] - all[a]).x * (all[c] - all[a]).y - (all[c] - all[a]).x * (all[b] - all[a]).y); };
-    std::vector<std::array<int, 2>> joins;
-    std::vector<char> in(all.size(), 0);
-    auto triangle = [&](int a, int b, int c) {
-        // Counter-clockwise in the drawing's terms, as the fills' triangles.
-        const float turn = (all[b] - all[a]).x * (all[c] - all[a]).y - (all[c] - all[a]).x * (all[b] - all[a]).y;
-        fill.triangles.push_back(turn >= 0.0f ? std::array<int, 3>{ids[a], ids[b], ids[c]} : std::array<int, 3>{ids[a], ids[c], ids[b]});
-    };
-    auto join = [&](int a, int b) {
-        joins.push_back({std::min(a, b), std::max(a, b)});
-        world.addDistance(ids[a], ids[b], m.distanceCompliance);
-    };
-    auto joinedPair = [&](int a, int b) {
-        return std::find(joins.begin(), joins.end(), std::array<int, 2>{std::min(a, b), std::max(a, b)}) != joins.end();
-    };
-    if (!tris.empty())
-    {
-        size_t best = 0;
-        for (size_t k = 1; k < tris.size(); k++)
-            if (area(tris[k][0], tris[k][1], tris[k][2]) > area(tris[best][0], tris[best][1], tris[best][2]))
-                best = k;
-        const std::array<int, 3> t = tris[best];
-        join(t[0], t[1]);
-        join(t[1], t[2]);
-        join(t[2], t[0]);
-        in[t[0]] = in[t[1]] = in[t[2]] = 1;
-        triangle(t[0], t[1], t[2]);
-    }
-    for (size_t added = 3; added < all.size(); added++)
-    {
-        int p = -1, a = -1, b = -1;
-        for (const std::array<int, 3> &t : tris)
-            for (int e = 0; e < 3 && p < 0; e++)
-            {
-                const int u = t[e], v = t[(e + 1) % 3], w = t[(e + 2) % 3];
-                if (in[u] && in[v] && !in[w] && joinedPair(u, v))
-                    p = w, a = u, b = v;
-            }
-        if (p < 0)
-        {
-            float roundest = -1.0f;
-            for (size_t q = 0; q < all.size(); q++)
-                if (!in[q])
-                    for (const std::array<int, 2> &j : joins)
-                    {
-                        const Vec2 pq = all[q], pa = all[j[0]], pb = all[j[1]];
-                        const float twice = 2.0f * area(static_cast<int>(q), j[0], j[1]);
-                        const float la = (pa - pq).length(), lb = (pb - pq).length(), lab = (pb - pa).length();
-                        const float sine = std::min({twice / (la * lb), twice / (la * lab), twice / (lb * lab)});
-                        if (sine > roundest)
-                            roundest = sine, p = static_cast<int>(q), a = j[0], b = j[1];
-                    }
-        }
-        if (p < 0)
-            break;
-        join(p, a);
-        join(p, b);
-        in[p] = 1;
-        triangle(a, b, p);
-    }
-    size_t first = 0;
     for (const std::vector<Vec2> &loop : outer)
     {
-        for (size_t i = 0; i < loop.size(); i++)
-            world.addEdge(ids[first + i], ids[first + (i + 1) % loop.size()]);
-        first += loop.size();
+        shape.loops.emplace_back();
+        for (const Vec2 p : loop)
+            shape.loops.back().push_back(p - c);
     }
-    return fill;
+    shape.origin = c * -1.0f;
+    shape.axis = x.normalized();
+    shape.hand = x.x * y.y - x.y * y.x < 0.0f ? -1.0f : 1.0f;
+    shape.at = world.space.move(centre, x * c.x + y * c.y, &shape.axis);
+    shape.axis = shape.axis.normalized();
+    shape.inverseMass = mass > 0.0f ? 1.0f / mass : 0.0f;
+    shape.inverseInertia = mass > 0.0f && drawn.inertia > 0.0f ? 1.0f / (mass * drawn.inertia) : 0.0f;
+    shape.radius = m.radius;
+    shape.drag = m.drag;
+    shape.body = made.body;
+    made.shape = world.addShape(shape);
+    return made;
 }
 
 ParticleFill addParticleCircle(ParticleWorld &world, SpacePoint centre, float radius, float mass,

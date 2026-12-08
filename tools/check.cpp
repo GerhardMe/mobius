@@ -18,8 +18,8 @@ constexpr float FRAME = 1.0f / 60.0f;
 
 // The world's particles drawn top down into the tile at column, framed
 // round them all (a little margin), each a dot coloured by its height
-// (low blue to high warm), the distances as lines, the bodies' edges (their
-// solid sides) warm and the walls grey.
+// (low blue to high warm), the distances as lines, the shapes' outlines
+// (their corners joined) warm and the walls grey.
 void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const ParticleWorld &world,
                 const ParticleSpace &space)
 {
@@ -29,6 +29,17 @@ void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const Particl
     {
         lo = glm::min(lo, space.position(p.at));
         hi = glm::max(hi, space.position(p.at));
+    }
+    std::vector<std::vector<std::vector<SpacePoint>>> outlines;
+    for (size_t k = 0; k < world.shapes().size(); k++)
+    {
+        outlines.push_back(world.shapeCorners(static_cast<int>(k)));
+        for (const auto &loop : outlines.back())
+            for (const SpacePoint &c : loop)
+            {
+                lo = glm::min(lo, space.position(c));
+                hi = glm::max(hi, space.position(c));
+            }
     }
     const float extent = std::max({hi.x - lo.x, hi.z - lo.z, 20.0f}) * 1.15f;
     const float scale = TILE / extent, midX = 0.5f * (lo.x + hi.x), midZ = 0.5f * (lo.z + hi.z);
@@ -67,7 +78,7 @@ void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const Particl
             dot(static_cast<int>(q.x), static_cast<int>(q.y), r, g, bl);
         }
     };
-    // The walls (grey) and the bodies' edges (warm: solid sides).
+    // The walls (grey) and the shapes' outlines (warm).
     if (const auto *surface = dynamic_cast<const SurfaceParticleSpace *>(&space))
     {
         const SurfaceWalls &walls = surface->wallList();
@@ -80,8 +91,11 @@ void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const Particl
                 line(space.position({static_cast<int>(t), a}), space.position({static_cast<int>(t), b}), 150, 150, 150);
             }
     }
-    for (const ParticleWorld::Edge &e : world.edgeList())
-        line(space.position(points[e.a].at), space.position(points[e.b].at), 240, 170, 80);
+    for (size_t k = 0; k < outlines.size(); k++)
+        if (!world.shapes()[k].gone)
+            for (const auto &loop : outlines[k])
+                for (size_t i = 0; i < loop.size(); i++)
+                    line(space.position(loop[i]), space.position(loop[(i + 1) % loop.size()]), 240, 170, 80);
     for (const ParticleWorld::Particle &p : points)
     {
         const glm::vec3 at = space.position(p.at);
@@ -128,6 +142,16 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
             printf("\n");
             for (size_t b = 0; b < bodies.size(); b++)
             {
+                if (bodies[b].shape >= 0)
+                {
+                    // A shape: its middle, the speed of it and its turn
+                    // (rad/s).
+                    const ParticleWorld::Shape &s = world.shapes()[bodies[b].shape];
+                    const glm::vec3 middle = scene.space->position(s.at);
+                    printf("    %-20s middle (%7.1f %7.1f %7.1f)  speed %5.1f  spin %5.2f\n", scene.bodies[b].name.c_str(),
+                           middle.x, middle.y, middle.z, s.velocity.length(), s.spin);
+                    continue;
+                }
                 glm::vec3 middle(0.0f);
                 float speed = 0.0f;
                 for (int i : bodies[b].particles)

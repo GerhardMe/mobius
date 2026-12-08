@@ -170,14 +170,15 @@ struct Scene
     std::vector<BodySpec> laidBodies;
     std::vector<std::vector<SurfaceWalls::Wall>> loadedWalls;
     // Freezes a body of world (made with spec) where it lies: its
-    // outline (the edges of its triangles that only one has) as walls; the
-    // caller removes the body. Unfreeze: a frozen one's walls taken away.
+    // outline (the edges of its triangles that only one has; a shape's
+    // corners) as walls; the caller removes the body. Unfreeze: a frozen one's walls taken away.
     void freeze(const ParticleWorld &world, const ParticleBody &body, std::shared_ptr<const BodySpec> spec);
     // The same for a spec alone (a saved map's frozen shape): made in a
     // world of its own, frozen there.
     void freeze(std::shared_ptr<const BodySpec> spec);
     void unfreeze(size_t index);
     void fileWalls();
+    void freezeOutline(Frozen f);
 
     // Reads a scene file, loads its surface (from surfacesDir; drawings
     // from the objects folder beside it), finds where its bodies start and
