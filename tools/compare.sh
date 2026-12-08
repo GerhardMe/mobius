@@ -7,10 +7,9 @@
 # base (default HEAD) is built in .cache/base-<short sha>/ (git archive,
 # git init, git add -A, nix develop -c make; kept, so a second run is
 # quick), the working tree with make in the repo root. Every scene in
-# tools/data/scenes/*.json runs on both checks with the flags (e.g.
-# --gpu); the runs' stdout is diffed after the noise is dropped (Surface:,
-# the scene line, Physics on the GPU:, the frame time, GPU lines,
-# Saved/Could not save). A run with fewer than 10 timeline lines (its
+# tools/data/scenes/*.json runs on both checks with the flags; the runs'
+# stdout is diffed after the noise is dropped (Surface:, the scene line,
+# the frame time, Saved/Could not save). A run with fewer than 10 timeline lines (its
 # "  t ..." half-second lines and its 4-space-indented body lines) is
 # failed, so two crashed runs never compare equal. One line per scene
 # (tools/data/scenes/<name>.json: same | differs | failed); the exit
@@ -77,13 +76,11 @@ for check in "$BASE_CHECK" "$WORK_CHECK"; do
 done
 
 # The noise dropped when diffing a base run against a working-tree run:
-# paths, device names, timings and the png path, not the motion.
+# paths, timings and the png path, not the motion.
 FILTER_AWK='
 /^Surface:/ { next }
-/^Physics on the GPU:/ { next }
 /^[^ ]+ on [^:]+: [0-9]+ bodies, [0-9]+ particles$/ { next }
 /^  [0-9]+(\.[0-9]+)? ms a frame$/ { next }
-/^  GPU/ { next }
 /^(Saved|Could not save) / { next }
 { print }
 '

@@ -90,8 +90,8 @@ JointedBody addJointedBody(ParticleWorld &world, SpacePoint centre, const SvgSha
                            const ParticleMaterial &material, Vec2 x = {1.0f, 0.0f}, Vec2 y = {0.0f, 1.0f});
 
 // A limb's muscles: each joint's rest the spine's shape plus its bend (root
-// first), held a little inside its limit (Displaced's bendLimb); nothing
-// fetched from the GPU (ParticleWorld::setAngles).
+// first), held a little inside its limit (Displaced's bendLimb;
+// ParticleWorld::setAngles).
 void bendLimb(ParticleWorld &world, const JointedBody &body, int limb, const std::vector<float> &bends);
 
 // A limb's tip held: pulled towards target by a spring of `hertz` and
@@ -103,8 +103,7 @@ void bendLimb(ParticleWorld &world, const JointedBody &body, int limb, const std
 // relative to it, so a tip held to a moving point (a hand to a walking
 // head) keeps up instead of being dragged back; and the target moved on by
 // it each substep. Displaced gives the head's velocity at the target, each
-// substep. (A spring with a target velocity, or a reaction, is stepped on
-// the CPU: ParticleWorld::gpuCanStep.) Its spring (ParticleWorld::spring:
+// substep. Its spring (ParticleWorld::spring:
 // its target moved, removeSpring to let go).
 int holdLimbTip(ParticleWorld &world, const JointedBody &body, int limb, SpacePoint target, float maxForce,
                 float hertz, float damping, int reaction = -1, int spring = -1, Vec2 targetVelocity = {0.0f, 0.0f});

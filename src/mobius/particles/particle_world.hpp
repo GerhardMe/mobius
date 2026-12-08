@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <type_traits>
 #include <vector>
 
 namespace mobius
@@ -101,7 +100,6 @@ public:
     {
         selfContacts.push_back(selfContact);
         breaking.emplace_back();
-        constraintsChanged = true;
         parents.push_back(-1);
         return bodies++;
     }
@@ -132,7 +130,6 @@ public:
     void setBreaking(int body, float stretch, float bend, float energy = 0.0f)
     {
         breaking[body] = {stretch, bend, energy};
-        constraintsChanged = true;
     }
     // Constraints broken so far.
     int brokenCount() const { return broken; }
@@ -163,8 +160,7 @@ public:
     // walls' corners (a pillar between its ends). Measured in the chart of
     // what it is tested against (a particle's: its ends as the space sees
     // them from there; a corner's: an end's), a straight segment there.
-    // Its index. A world with edges steps on the CPU (the GPU's physics
-    // has none).
+    // Its index.
     struct Edge
     {
         int a, b;
@@ -182,7 +178,6 @@ public:
     // (mass × units / s²): what a grip holding a body bears.
     float constraintForce(int constraint) const
     {
-        read();
         return constraints[constraint].force;
     }
     // Makes two bodies' particles not meet (a body an arm grips and the
@@ -210,39 +205,28 @@ public:
     // A changed rest angle for an angle constraint (radians), its shape
     // (the angle it was made at), and its stiffness, damping and limit
     // changed (a held arm's looser shoulder).
-    void setAngle(int constraint, float rest)
-    {
-        pull();
-        constraints[constraint].rest = rest;
-        constraintsChanged = true;
-    }
+    void setAngle(int constraint, float rest) { constraints[constraint].rest = rest; }
     // Rest angles for several angle constraints (constraint, radians) at
-    // once, as setAngle, but nothing fetched from the GPU (patched there, as
-    // setMotion): what a body's muscles set each frame (bendLimb).
+    // once, as setAngle: what a body's muscles set each frame (bendLimb).
     void setAngles(const std::vector<std::pair<int, float>> &rests);
     float restAngle(int constraint) const
     {
-        read();
         return constraints[constraint].rest;
     }
     float shapeAngle(int constraint) const
     {
-        read();
         return constraints[constraint].shape;
     }
     void setAngleSpring(int constraint, float compliance, float damping, float limit)
     {
-        pull();
         Constraint &c = constraints[constraint];
         c.compliance = space.flat ? compliance : std::max(compliance, angleFloor);
         c.damping = damping;
         c.limit = limit;
-        constraintsChanged = true;
     }
     // An angle constraint's angle now (as last solved: unwrapped).
     float angleNow(int constraint) const
     {
-        read();
         return constraints[constraint].last;
     }
 
@@ -250,10 +234,7 @@ public:
     void step(float dt);
 
     // Particles' velocity and inverse mass set outright, each to its own
-    // (Motion), without fetching the GPU's world: patched there if it is
-    // newer (the rest of each particle, its place above all, left as the
-    // GPU has it), else changed here. What a frame may do with the physics
-    // on the GPU without waiting for it.
+    // (Motion).
     struct Motion
     {
         int particle;
@@ -261,38 +242,20 @@ public:
         float inverseMass;
     };
     void setMotion(const std::vector<Motion> &motions);
-    // A body stopped: its particles' velocities zeroed (setMotion: nothing
-    // fetched). A held body let go where it was put.
+    // A body stopped: its particles' velocities zeroed. A held body let go
+    // where it was put.
     void stopBody(int body);
     // One step of dt with only `body` moving: every other particle held
     // still for it (its mass taken away, as a fixed particle's, and its
     // velocity kept aside and put back after), so the body still meets the
     // walls and the others while time stands for them (a body dragged while
-    // the world is paused). Nothing fetched (setMotion): on the GPU, the
-    // others' velocities put back are those read (with lateReads, the step
-    // before's copy: the same while the world is not stepped otherwise).
+    // the world is paused).
     void stepAlone(int body, float dt) { stepAlone(std::vector<int>{body}, dt); }
     // The same with several bodies moving (a jointed body's parts).
     void stepAlone(const std::vector<int> &bodies, float dt);
 
-    const std::vector<Particle> &particles() const
-    {
-        read();
-        return points;
-    }
-    std::vector<Particle> &particles()
-    {
-        pull();
-        pointsChanged = true; // it may be changed: given to the GPU again
-        return points;
-    }
-    // The particles as kept here, not fetched from the GPU: their bodies,
-    // radii and masses are this world's own (the GPU never changes them),
-    // their places and speeds as of the last fetch. For the GPU's
-    // bookkeeping after a break (GpuPhysics::giveBodies), which must not
-    // wait: particles() const fetched the world in the middle of a frame,
-    // and stepped differently after (drift.json's breaks).
-    const std::vector<Particle> &particlesKept() const { return points; }
+    const std::vector<Particle> &particles() const { return points; }
+    std::vector<Particle> &particles() { return points; }
     const ParticleSpace &space;
 
     // The contacts' friction (0: walls slick; 1: a sliding particle stopped
@@ -330,7 +293,6 @@ public:
     template <typename F>
     void forEachDistance(F f) const
     {
-        read();
         for (const Constraint &c : constraints)
             if (c.kind == Kind::Distance)
                 f(c.a, c.b);
@@ -342,7 +304,6 @@ public:
     template <typename F>
     void forEachDistanceStrain(F f) const
     {
-        read();
         for (const Constraint &c : constraints)
             if (c.kind == Kind::Distance)
                 f(c.a, c.b, distanceShare(c, towards(points[c.a].at, points[c.b].at).length()));
@@ -350,7 +311,6 @@ public:
     template <typename F>
     void forEachAngleStrain(F f) const
     {
-        read();
         for (const Constraint &c : constraints)
             if (c.kind == Kind::Angle)
             {
@@ -365,8 +325,7 @@ public:
     // islands at once; the result the same as one after the other.
     ThreadPool *pool = nullptr;
 
-    // The constraints as held (public for the GPU's solver, which holds
-    // them as they are: 4-byte numbers, see the asserts below).
+    // The constraints as held.
     enum class Kind : int32_t
     {
         None, // removed
@@ -392,8 +351,7 @@ public:
         uint32_t broken = 0;  // past its body's breaking this substep: removed after it
         float force = 0.0f;   // distance: its force in the last substep
         // Not judged for breaking this step (markStacked): its body's joins
-        // read far from their rests on average. The GPU's joins read the
-        // same word (Mark).
+        // read far from their rests on average.
         uint32_t stacked = 0;
         // How its other particles' charts lie in the one it measures from
         // (distance: b's in a's; angle: i's and k's in j's), kept between
@@ -406,98 +364,9 @@ public:
         float stretch = 0.0f, bend = 0.0f, energy = 0.0f;
     };
 
-    // The physics on the GPU (gpu/gpu_physics.hpp), if set:
-    // the world's particles and constraints held there, every substep of a
-    // step done there (motion, constraints, walls, contacts, bounce), and
-    // nothing read back unless asked: the world fetches them (pull) when
-    // anything here reads or changes them (particles(), strain(), adding,
-    // removing, ...), and gives them again (upload) before the next step if
-    // it changed them (Thunderbolt to an eGPU: the data stay there). A
-    // break is done there in the substep it happens (the constraint off,
-    // the angles resting on a distance with it, its cost taken from its
-    // particles' motion); after each frame only which constraints broke is
-    // read, a frame late (nothing waits), and the bookkeeping done here
-    // (the bodies split) is given back as patches (settle). Springs of a
-    // grab's kind step there (setSprings); obstacles and other springs make
-    // a step fall back to the CPU. A particle's velocity and mass can be
-    // set there without fetching (setMotion: a grab let go, stepAlone).
-    struct Gpu
-    {
-        virtual ~Gpu() = default;
-        // The world's particles; with constraints, its constraints too and
-        // what goes with them (the bodies' breaking, who meets whom).
-        virtual void upload(const ParticleWorld &world, bool constraints) = 0;
-        // One step: its walls and pairs gathered, then `substeps` substeps
-        // of h seconds.
-        virtual void step(float h, int substeps, float friction, float restitution) = 0;
-        // The constraints that broke on their own (indices), read a frame
-        // late so nothing waits: those of the frames stepped before the
-        // last. False if more broke than are kept (fetch them: download
-        // marks them, broken 1; 2: an angle gone with its arm).
-        virtual bool broken(std::vector<int> &list) = 0;
-        // The bookkeeping of breaks given back: the constraints removed
-        // (dropped), the particles given other bodies (particle, body), and
-        // the constraints' arrangement made again from these (their kinds
-        // and particles; the rest of them is newer on the GPU, kept).
-        virtual void settle(const ParticleWorld &world, const std::vector<Constraint> &constraints,
-                            const std::vector<int> &dropped, const std::vector<std::pair<int, int>> &bodies) = 0;
-        // Breaks not read yet forgotten (the world fetched everything:
-        // they are marked in the constraints).
-        virtual void forget() = 0;
-        // The springs to pull with in the steps to come (those with a
-        // particle; each on a particle of its own, no reaction, its target
-        // still: the grab's; others step on the CPU).
-        virtual void setSprings(const std::vector<Spring> &springs) = 0;
-        // Particles' velocities and inverse masses written (setMotion),
-        // after what was sent before and before the steps to come.
-        virtual void setMotion(const std::vector<Motion> &motions) = 0;
-        // Angle constraints' rest angles written (setAngles), as setMotion.
-        virtual void setRests(const std::vector<std::pair<int, float>> &rests) = 0;
-        // A copy of the particles and the angles' last turn made after the
-        // step just dispatched (snap), and the last copy read into these
-        // (seen: the window draws, then steps, so it was made a frame
-        // before and is done): SEEN_NONE if there is none, or it is of
-        // other particles; SEEN_LAST if the last made was read; SEEN_OLDER
-        // if not without waiting (GpuPhysics::waitForBreaks off), an older
-        // one read or none new (these left as they were): ask again.
-        enum Seen
-        {
-            SEEN_NONE,
-            SEEN_LAST,
-            SEEN_OLDER
-        };
-        virtual void snap() = 0;
-        virtual Seen seen(std::vector<Particle> &points, std::vector<Constraint> &constraints) = 0;
-        virtual void download(std::vector<Particle> &points, std::vector<Constraint> &constraints) = 0;
-    };
-    Gpu *gpu = nullptr;
-    // The GPU to step on from now (nullptr: the CPU), while running: what
-    // the GPU holds fetched first (it is newer: this waits for it), given
-    // to the new one at its first step.
-    void setGpu(Gpu *to);
-    // With the GPU: what only reads (particles() const, strain(), the
-    // strains, the angles) given as it was a step before, not fetched
-    // (waiting for the GPU to finish, then handing everything back): the
-    // window's way, drawn a frame late. Anything that changes the world
-    // still fetches it first. Off (the checks): read as it is now.
-    bool lateReads = false;
-    // Whether the GPU's copy is the world as it is (nothing changed here
-    // since given, and stepped there: what it draws is right).
-    bool gpuCurrent() const { return gpu && !pointsChanged && !constraintsChanged && gpuCanStep(); }
-    // What the GPU's physics reads (see Gpu).
-    const std::vector<Constraint> &constraintList() const
-    {
-        pull();
-        return constraints;
-    }
-    bool selfContact(int body) const { return body < 0 || body >= bodies || selfContacts[body] != 0; }
-    const std::vector<std::pair<int, int>> &apartBodies() const { return apart; }
-    const std::vector<int> &joinedTo(int particle) const { return joined[particle]; }
+    // The constraints, to read (a host drawing them).
+    const std::vector<Constraint> &constraintList() const { return constraints; }
     int bodyCount() const { return bodies; }
-    // A substep's motion of h seconds, on the CPU: each particle's velocity
-    // slowed by its drag, then the particle moved along the space by it
-    // (the velocity carried into the chart reached); fixed ones stopped.
-    void moveParticles(std::vector<Particle> &moved, float h) const;
     // The breaking of every body (setBreaking), by id.
     const std::vector<Breaking> &breakings() const { return breaking; }
 
@@ -600,19 +469,6 @@ private:
     std::vector<Particle> points;
     std::vector<Constraint> constraints;
     std::vector<int> freeConstraints; // removed constraints' slots
-    bool constraintsChanged = true; // since the GPU was last given them
-    bool pointsChanged = true;      // likewise
-    bool onGpu = false;             // the GPU's are newer than these
-    // The GPU's particles and constraints fetched, if newer (see Gpu).
-    void pull() const;
-    // For reading only: pull, or with lateReads the last copy seen (once a
-    // step; pulled if there is none).
-    void read() const;
-    mutable bool looked = false;
-    // Whether the GPU can step the world: no obstacles, no edges,
-    // springs only of the grab's kind (see Gpu::setSprings).
-    bool gpuCanStep() const;
-    void stepOnGpu(float h, int steps);
     // The constraints by island (indices in order, the largest island
     // first), found again when constraints are added or removed.
     std::vector<std::vector<int>> islands;
@@ -622,6 +478,10 @@ private:
     void solveAll(float h);
     std::vector<Spring> springs;
     std::vector<Motion> held, letGo; // stepAlone's: the others held, then given back
+    // A substep's motion of h seconds: each particle's velocity slowed by
+    // its drag, then the particle moved along the space by it (the velocity
+    // carried into the chart reached); fixed ones stopped.
+    void moveParticles(std::vector<Particle> &moved, float h) const;
     std::vector<std::pair<int, int>> apart; // bodies that do not meet (lower id first)
     // Per particle, the particles a distance joins it to (they do not meet
     // in contacts).
@@ -638,17 +498,11 @@ private:
         static const Breaking never;
         return body >= 0 && body < static_cast<int>(breaking.size()) ? breaking[body] : never;
     }
-    // The constraints marked broken removed (those marked 2, angles gone
-    // with an arm on the GPU, only cleared: their arm takes them), each
-    // break's cost taken from its particles' motion unless it was (on the
-    // GPU), the bodies hit split. What it removed and moved is kept in
-    // dropped and rebodied (for the GPU: settle).
-    void breakApart(bool costTaken = false);
-    // removeConstraint without fetching (the GPU's bookkeeping), noted in
-    // dropped.
+    // The constraints marked broken removed, each break's cost taken from
+    // its particles' motion, the bodies hit split.
+    void breakApart();
+    // removeConstraint's work.
     void drop(int constraint);
-    std::vector<int> dropped, brokenList;
-    std::vector<std::pair<int, int>> rebodied; // particle, its new body
     // A distance's share of the way to breaking at a length.
     float distanceShare(const Constraint &c, float length) const
     {
@@ -669,7 +523,7 @@ private:
     // The solver judges no breaking while the word is set: what a body
     // stacked at one point opens out through is not the body's shape, and
     // was broken by it. The measures are the solver's own (this only
-    // reads the word); the GPU's joins read the same word (Mark).
+    // reads the word).
     void markStacked();
     // The space's move and between, inline where it is flat.
     SpacePoint go(SpacePoint from, Vec2 v, Vec2 *carry) const
@@ -776,16 +630,6 @@ private:
     // before the end of the step.
     void collideObstacles(float ahead);
     void bounce();
-
-    // The particles and constraints are held as the GPU holds them:
-    // plain records of 4-byte numbers (no bool, no 1-byte
-    // enum), so a buffer is a copy of the array, read by the same offsets.
-    static_assert(sizeof(Particle) == 48 && alignof(Particle) == 4 && std::is_trivially_copyable_v<Particle>,
-                  "Particle: 4-byte numbers, as the GPU reads them");
-    static_assert(sizeof(Constraint) == 120 && alignof(Constraint) == 4 && std::is_trivially_copyable_v<Constraint>,
-                  "Constraint: 4-byte numbers, as the GPU reads them");
-    static_assert(sizeof(Edge) == 8 && alignof(Edge) == 4 && std::is_trivially_copyable_v<Edge>,
-                  "Edge: 4-byte numbers, as the GPU will read them");
 };
 
 } // namespace mobius

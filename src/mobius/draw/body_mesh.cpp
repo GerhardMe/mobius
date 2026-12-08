@@ -1,4 +1,4 @@
-#include "mobius/gpu/body_mesh.hpp"
+#include "mobius/draw/body_mesh.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -14,12 +14,12 @@ glm::vec3 normalizedOrZero(glm::vec3 v)
     return l > 0.0f ? v / l : glm::vec3(0.0f);
 }
 
-// What the GPU's draw program does, on the CPU (gl_device.cpp's DRAW_MAIN:
-// raised, fan, ribbon, drawDisc, stressed, packColour).
+// The triangles' maker: points raised towards the camera, discs as fans,
+// joins as ribbons, all walked out along the surface.
 struct Mesher
 {
     const ParticleSpace &space;
-    const BodyDrawer::Look &look;
+    const BodyLook &look;
     std::vector<BodyVertex> &out;
 
     float ahead(glm::vec3 p) const { return -glm::dot(p - look.cam.eye, look.cam.back); }
@@ -97,7 +97,7 @@ Rgba scaled(Rgba c, float by)
     return {channel(c.r), channel(c.g), channel(c.b), 255};
 }
 
-// c gone towards blood with share past calm (the GPU's stressed).
+// c gone towards blood with share past calm.
 Rgba stressed(Rgba c, Rgba blood, float calm, float share)
 {
     const float w = std::clamp((share - calm) / (1.0f - calm), 0.0f, 1.0f);
@@ -109,7 +109,7 @@ Rgba stressed(Rgba c, Rgba blood, float calm, float share)
 // ---------------------------------------------------------------------------
 // meshBodies — see the header.
 // ---------------------------------------------------------------------------
-void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const BodyDrawer::Look &look,
+void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const BodyLook &look,
                 std::vector<BodyVertex> &out)
 {
     out.clear();
@@ -175,7 +175,7 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
     }
 
     // The skins and the discs of the bodies drawn solid, as shape samples
-    // (BodyDrawer::Look::skins), last.
+    // (BodyLook::skins), last.
     if (!look.skins)
         return;
     const SkinSheet &sheet = *look.skins;
@@ -293,7 +293,7 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
         // (Its shape's number and its layer: a hair nearer for each.)
         const uint32_t word = static_cast<uint32_t>(sheet.shapes[k]);
         const Rgba sample = sampleAt(word & 0xffff, anchor.at, p[0]);
-        const float lift = look.solidLift * (1.0f + BodyDrawer::LAYER_LIFT * static_cast<float>(word >> 16));
+        const float lift = look.solidLift * (1.0f + BodyLook::LAYER_LIFT * static_cast<float>(word >> 16));
         for (int m = 0; m < 3; m++)
             mesher.put(mesher.raised(p[m], lift), sample);
     }

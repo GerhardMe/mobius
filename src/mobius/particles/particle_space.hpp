@@ -5,7 +5,6 @@
 #include <glm/vec3.hpp>
 #include <array>
 #include <cstdint>
-#include <type_traits>
 #include <vector>
 
 namespace mobius
@@ -52,9 +51,7 @@ struct ChartLink
 // the corners, each side's turn and shift into the neighbour's chart and
 // its number there), its neighbours, its chart in 3D (corner 0, the x and y
 // axes) and 1 / the cross product of corners 1 and 2 (to tell a chart
-// point's corner weights). All in one record, of 4-byte numbers only, so
-// the mesh is one array: what the GPU holds, the CPU
-// reading the same.
+// point's corner weights). All in one record, so the mesh is one array.
 struct MeshCell
 {
     std::array<Vec2, 3> corner;
@@ -64,10 +61,7 @@ struct MeshCell
     std::array<int, 3> neighbours; // across each side; -1 across an open edge
     glm::vec3 origin, x, y;
     float inverseDet;
-    float unused[2]; // to 144 bytes, 16 a piece
 };
-static_assert(sizeof(MeshCell) == 144 && alignof(MeshCell) == 4 && std::is_trivially_copyable_v<MeshCell>,
-              "MeshCell: 4-byte numbers, as the GPU reads them");
 
 class ParticleSpace
 {

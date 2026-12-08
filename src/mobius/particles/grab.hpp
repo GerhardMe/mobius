@@ -39,13 +39,6 @@ namespace mobius
 // (ParticleWorld::stepAlone), so the held body still meets the walls and
 // the others, and time stands. Let go while paused, the body stays where
 // it was put (its velocity dropped).
-//
-// With the physics on the GPU nothing here waits for it: the springs are
-// of the kind the GPU steps (each on a particle of its own, no reaction,
-// the target still), what is read (the grip's particles, the joins'
-// strain) is read as the world gives it (with lateReads, the step before's
-// copy), and what is changed (velocities dropped, stepAlone's masses) is
-// patched there (ParticleWorld::setMotion), never fetched.
 // ---------------------------------------------------------------------------
 class Grab
 {

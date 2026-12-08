@@ -18,8 +18,6 @@ static Vec2 perp(Vec2 v) { return {-v.y, v.x}; } // v turned a quarter counter-c
 // ---------------------------------------------------------------------------
 int ParticleWorld::addParticle(SpacePoint at, float radius, float mass, int body, float drag)
 {
-    pull();
-    pointsChanged = true;
     Particle p;
     p.at = at;
     p.inverseMass = mass > 0.0f ? 1.0f / mass : 0.0f;
@@ -33,7 +31,6 @@ int ParticleWorld::addParticle(SpacePoint at, float radius, float mass, int body
 
 int ParticleWorld::addDistance(int a, int b, float compliance)
 {
-    pull();
     const float rest = towards(points[a].at, points[b].at).length();
     joined[a].push_back(b);
     joined[b].push_back(a);
@@ -42,7 +39,6 @@ int ParticleWorld::addDistance(int a, int b, float compliance)
 
 int ParticleWorld::addAngle(int i, int j, int k, float compliance, float damping, float limit)
 {
-    pull();
     const Vec2 u = towards(points[j].at, points[i].at), w = towards(points[j].at, points[k].at);
     const float angle = fastAtan2(cross(u, w), u.dot(w));
     return keep({Kind::Angle, i, j, k, angle, space.flat ? compliance : std::max(compliance, angleFloor), {}, angle,
@@ -56,15 +52,13 @@ int ParticleWorld::addPin(int a, SpacePoint target, float compliance)
 
 int ParticleWorld::addEdge(int a, int b)
 {
-    pull();
     edges.push_back({a, b});
     return static_cast<int>(edges.size()) - 1;
 }
 
 int ParticleWorld::keep(const Constraint &c)
 {
-    pull();
-    islandsStale = constraintsChanged = true;
+    islandsStale = true;
     if (freeConstraints.empty())
     {
         constraints.push_back(c);
@@ -78,7 +72,6 @@ int ParticleWorld::keep(const Constraint &c)
 
 void ParticleWorld::removeConstraint(int constraint)
 {
-    pull();
     drop(constraint);
 }
 
@@ -101,8 +94,7 @@ void ParticleWorld::drop(int constraint)
     c.kind = Kind::None;
     c.broken = 0;
     freeConstraints.push_back(constraint);
-    dropped.push_back(constraint);
-    islandsStale = constraintsChanged = true;
+    islandsStale = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,13 +102,9 @@ void ParticleWorld::drop(int constraint)
 // particles joined by the distances left (union-find); its largest piece
 // keeps it.
 // ---------------------------------------------------------------------------
-void ParticleWorld::breakApart(bool costTaken)
+void ParticleWorld::breakApart()
 {
     anyBroken.store(false);
-    dropped.clear();
-    rebodied.clear();
-    if (!costTaken)
-        pointsChanged = true; // velocities (the breaks' cost) and bodies (split)
     std::vector<int> hit;
     // Each angle by its arms (j and an end, the lower particle first), made
     // when the first distance breaks: the angles resting on a broken one
@@ -127,11 +115,10 @@ void ParticleWorld::breakApart(bool costTaken)
     for (size_t k = 0; k < constraints.size(); k++)
     {
         Constraint &c = constraints[k];
-        const uint32_t mark = c.broken;
-        if (!mark)
+        if (!c.broken)
             continue;
         c.broken = 0;
-        if (c.kind == Kind::None || mark == 2)
+        if (c.kind == Kind::None)
             continue;
         const int body = points[c.a].body;
         if (std::find(hit.begin(), hit.end(), body) == hit.end())
@@ -140,7 +127,7 @@ void ParticleWorld::breakApart(bool costTaken)
         drop(static_cast<int>(k));
         broken++;
         // The break's cost, from the motion of the particles it held.
-        const float cost = costTaken ? 0.0f : breakingOf(body).energy;
+        const float cost = breakingOf(body).energy;
         if (cost > 0.0f)
         {
             // From their motion relative to their shared motion (momentum
@@ -260,7 +247,6 @@ void ParticleWorld::split(const std::vector<int> &hit)
                 parents[newBody[r]] = body;
             }
             points[i].body = newBody[r];
-            rebodied.push_back({i, newBody[r]});
         }
     }
     if (!any)
@@ -275,8 +261,6 @@ void ParticleWorld::split(const std::vector<int> &hit)
 
 void ParticleWorld::removeBody(int body)
 {
-    pull();
-    pointsChanged = true;
     for (size_t k = 0; k < constraints.size(); k++)
         if (constraints[k].kind != Kind::None && points[constraints[k].a].body == body)
             removeConstraint(static_cast<int>(k));
@@ -297,7 +281,6 @@ void ParticleWorld::setApart(int bodyA, int bodyB, bool keepApart)
 {
     const std::pair<int, int> pair = {std::min(bodyA, bodyB), std::max(bodyA, bodyB)};
     const auto found = std::find(apart.begin(), apart.end(), pair);
-    constraintsChanged = true; // who meets whom, given to the GPU with them
     if (keepApart && found == apart.end())
         apart.push_back(pair);
     else if (!keepApart && found != apart.end())
@@ -317,19 +300,6 @@ int ParticleWorld::addSpring(const Spring &s)
 }
 
 // ---------------------------------------------------------------------------
-// setGpu — see the header.
-// ---------------------------------------------------------------------------
-void ParticleWorld::setGpu(Gpu *to)
-{
-    if (to == gpu)
-        return;
-    pull();
-    gpu = to;
-    looked = false;
-    pointsChanged = constraintsChanged = true;
-}
-
-// ---------------------------------------------------------------------------
 // step — see the header: equal steps of at most MAX_STEP (so the world
 // moves every frame), each `substeps` substeps.
 // ---------------------------------------------------------------------------
@@ -340,16 +310,6 @@ void ParticleWorld::step(float dt)
         return;
     const int steps = static_cast<int>(std::ceil(dt / MAX_STEP));
     const float h = dt / static_cast<float>(steps * substeps);
-    if (gpu && gpuCanStep())
-    {
-        stepOnGpu(h, steps);
-        return;
-    }
-    if (gpu) // stepped here this time: given to it again after
-    {
-        pull();
-        pointsChanged = constraintsChanged = true;
-    }
     for (int s = 0; s < steps; s++)
     {
         gatherNearby(h * static_cast<float>(substeps));
@@ -412,7 +372,7 @@ void ParticleWorld::markStacked()
             continue;
         // Measured afresh, not through the join's link (which the solver
         // keeps and carries: a long join's is not to be searched again
-        // here), as the GPU's Mark measures.
+        // here).
         const float length = towards(points[c.a].at, points[c.b].at).length();
         const float share = std::fabs(length - rest) / rest;
         off[body] += std::min(share, 4.0f);
@@ -437,43 +397,25 @@ void ParticleWorld::markStacked()
 }
 
 // ---------------------------------------------------------------------------
-// setMotion, setAngles, stopBody, stepAlone — see the header. Where the GPU's world is
-// newer the motions are patched there (and into the copy here, which reads
-// take its velocities from and its masses are kept in); else changed here
-// and given to the GPU, if any, with the rest before its next step.
-// stepAlone steps with lateReads off (no copy made), puts the others back,
-// then makes the copy, so the copy holds them as they were, not stopped.
+// setMotion, setAngles, stopBody, stepAlone — see the header.
 // ---------------------------------------------------------------------------
 void ParticleWorld::setMotion(const std::vector<Motion> &motions)
 {
-    if (motions.empty())
-        return;
     for (const Motion &m : motions)
     {
         points[m.particle].velocity = m.velocity;
         points[m.particle].inverseMass = m.inverseMass;
     }
-    if (onGpu)
-        gpu->setMotion(motions);
-    else
-        pointsChanged = true;
 }
 
 void ParticleWorld::setAngles(const std::vector<std::pair<int, float>> &rests)
 {
-    if (rests.empty())
-        return;
     for (const auto &[c, rest] : rests)
         constraints[c].rest = rest;
-    if (onGpu)
-        gpu->setRests(rests);
-    else
-        constraintsChanged = true;
 }
 
 void ParticleWorld::stopBody(int body)
 {
-    read();
     std::vector<Motion> stopped;
     for (size_t i = 0; i < points.size(); i++)
         if (points[i].body == body && !points[i].gone)
@@ -483,7 +425,6 @@ void ParticleWorld::stopBody(int body)
 
 void ParticleWorld::stepAlone(const std::vector<int> &bodies, float dt)
 {
-    read();
     held.clear();
     letGo.clear();
     for (size_t i = 0; i < points.size(); i++)
@@ -493,110 +434,8 @@ void ParticleWorld::stepAlone(const std::vector<int> &bodies, float dt)
             letGo.push_back({static_cast<int>(i), points[i].velocity, points[i].inverseMass});
         }
     setMotion(held);
-    const bool late = lateReads;
-    lateReads = false;
     step(dt);
-    lateReads = late;
     setMotion(letGo);
-    if (late && onGpu)
-    {
-        gpu->snap();
-        looked = false;
-    }
-}
-
-bool ParticleWorld::gpuCanStep() const
-{
-    if (!obstacles.empty() || !edges.empty())
-        return false;
-    for (const Spring &s : springs)
-        if (s.particle >= 0 && (s.reaction >= 0 || s.targetVelocity.x != 0.0f || s.targetVelocity.y != 0.0f))
-            return false;
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// stepOnGpu — the steps on the GPU (see Gpu): what the CPU changed given to
-// it first, then every substep dispatched there, nothing read back but
-// which constraints broke, a frame late (done there in the substep they
-// broke in; here only the bookkeeping: removed, their bodies split, given
-// back as patches). Its own kinds, particles and bodies are all the
-// bookkeeping reads, and the GPU never changes those: no fetching.
-// ---------------------------------------------------------------------------
-void ParticleWorld::stepOnGpu(float h, int steps)
-{
-    if (pointsChanged || constraintsChanged)
-        gpu->upload(*this, constraintsChanged);
-    pointsChanged = constraintsChanged = false;
-    dropped.clear(); // (given with the upload)
-    rebodied.clear();
-    gpu->setSprings(springs);
-    for (int s = 0; s < steps; s++)
-        gpu->step(h, substeps, friction, restitution);
-    onGpu = true;
-    looked = false;
-    if (!gpu->broken(brokenList))
-    {
-        pull(); // more than it kept: all of them from their marks
-        return;
-    }
-    if (!brokenList.empty())
-    {
-        for (int k : brokenList)
-            if (constraints[k].kind != Kind::None)
-                constraints[k].broken = 1;
-        breakApart(true);
-        gpu->settle(*this, constraints, dropped, rebodied);
-        constraintsChanged = false;
-    }
-    if (lateReads)
-        gpu->snap(); // after the bookkeeping's patches: its bodies in it
-}
-
-// ---------------------------------------------------------------------------
-// read — see the header.
-// ---------------------------------------------------------------------------
-void ParticleWorld::read() const
-{
-    if (!onGpu)
-        return;
-    if (!lateReads)
-    {
-        pull();
-        return;
-    }
-    if (looked)
-        return;
-    ParticleWorld &self = const_cast<ParticleWorld &>(*this);
-    const Gpu::Seen seen = gpu->seen(self.points, self.constraints);
-    if (seen == Gpu::SEEN_NONE)
-    {
-        pull();
-        return;
-    }
-    self.looked = seen == Gpu::SEEN_LAST; // (an older one: the last asked for again at the next read)
-}
-
-// ---------------------------------------------------------------------------
-// pull — see the header. Breaks the GPU marked but the world has not read
-// yet are settled from their marks (their cost already taken), everything
-// given back before the next step.
-// ---------------------------------------------------------------------------
-void ParticleWorld::pull() const
-{
-    if (!onGpu)
-        return;
-    ParticleWorld &self = const_cast<ParticleWorld &>(*this);
-    gpu->download(self.points, self.constraints);
-    gpu->forget();
-    self.onGpu = false;
-    for (const Constraint &c : constraints)
-        if (c.broken && c.kind != Kind::None) // (removed ones are marked gone there)
-        {
-            self.breakApart(true);
-            self.pointsChanged = self.constraintsChanged = true;
-            break;
-        }
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,7 +1290,6 @@ void ParticleWorld::bounce()
 // ---------------------------------------------------------------------------
 ParticleWorld::Strain ParticleWorld::strain() const
 {
-    read();
     Strain s;
     for (const Constraint &c : constraints)
     {
