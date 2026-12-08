@@ -132,6 +132,38 @@ std::vector<std::vector<SpacePoint>> ParticleWorld::shapeCorners(int shape) cons
 }
 
 // ---------------------------------------------------------------------------
+// shapeAt — see the header: the point seen from each shape's middle, in its
+// frame; inside a loop (even-odd), or within its radius of a side.
+// ---------------------------------------------------------------------------
+int ParticleWorld::shapeAt(SpacePoint p, Vec2 &offset) const
+{
+    for (size_t k = 0; k < shapeBodies.size(); k++)
+    {
+        const Shape &s = shapeBodies[k];
+        if (s.gone)
+            continue;
+        const Vec2 d = towards(s.at, p);
+        const Vec2 o = {d.dot(s.axis), s.hand * d.dot(perp(s.axis))};
+        bool inside = false;
+        float nearest = 1e30f;
+        for (const std::vector<Vec2> &loop : s.loops)
+            for (size_t i = 0, j = loop.size() - 1; i < loop.size(); j = i++)
+            {
+                const Vec2 a = loop[i], b = loop[j];
+                if ((a.y > o.y) != (b.y > o.y) && o.x < (b.x - a.x) * (o.y - a.y) / (b.y - a.y) + a.x)
+                    inside = !inside;
+                nearest = std::min(nearest, (o - Vec2::closestPointOnSegment(o, a, b)).length());
+            }
+        if (inside || nearest <= s.radius)
+        {
+            offset = o;
+            return static_cast<int>(k);
+        }
+    }
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
 // placedShape — see the header.
 // ---------------------------------------------------------------------------
 ParticleWorld::ShapeNear &ParticleWorld::placedShape(int shape)

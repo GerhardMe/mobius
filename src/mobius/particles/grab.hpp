@@ -50,8 +50,9 @@ public:
     static constexpr float EASE_ABOVE = 0.6f, EASE_BELOW = 0.3f, EASE_START = 0.05f;
 
     bool holding() const { return !springs.empty(); }
-    // The particle grabbed and its body (-1: none).
+    // The particle grabbed, the shape, and its body (-1: none).
     int particle() const { return held; }
+    int shape() const { return heldShape; }
     int heldBody() const { return body; }
     // Holds particle (of world) towards target (the point under the
     // cursor); whole: the whole body, not turning (see above). together:
@@ -60,6 +61,14 @@ public:
     // none: its body alone.
     void start(ParticleWorld &world, int particle, SpacePoint target, bool whole,
                const std::vector<int> &together = {});
+    // Holds a shape (of world) at a point of it, anywhere on it (offset: in
+    // its frame, as ParticleWorld::shapeAt gives it), towards target: one
+    // spring at that point, scaled to its mass, so it swings round the
+    // hold and can be thrown, its turn slowed as a grip of GRIP across
+    // would slow it (one spring alone is a pin: let go of the pointer's
+    // pull, the shape spun on round it); whole: steady (dragged without
+    // turning, let go where it was put). A shape never breaks: no easing.
+    void startOnShape(ParticleWorld &world, int shape, Vec2 offset, SpacePoint target, bool whole);
     // Pulls towards a new point.
     void aim(ParticleWorld &world, SpacePoint target);
     // Once a frame: the pull eased to what the grip's joins bear (above).
@@ -75,7 +84,7 @@ public:
 
 private:
     std::vector<int> springs;
-    int held = -1, body = -1;
+    int held = -1, heldShape = -1, body = -1;
     std::vector<int> bodies; // body and those it moves with
     bool whole = false;
     float pull = 1.0f;            // the share of the cap pulled with now (ease)

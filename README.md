@@ -90,7 +90,9 @@ Scenes are optional: a `Surface` can be loaded and bodies added to a
 A body can be held by a pointer (`Grab`: dragged along the surface by
 capped springs, by a grip or whole, eased so it does not tear, stepped
 alone while the world is paused), the point under the pointer found by
-`Surface::pick` (a ray against the surface).
+`Surface::pick` (a ray against the surface); a shape anywhere on it
+(`ParticleWorld::shapeAt` finds which and where, `Grab::startOnShape`
+holds it there).
 
 `meshBodies` writes the bodies' triangles (halos, joins, cores, solid
 skins: `BodyLook`) into one vertex buffer for a host's map view to draw.

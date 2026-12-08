@@ -191,7 +191,9 @@ hump's edge now steps in at most 67 ms, one stacked in the open in 6. None of th
 ### Springs and the grab
 
 - **Springs:** a particle pulled to a moving point with a capped force,
-  optionally pushing back on another particle (holding, grips).
+  optionally pushing back on another particle (holding, grips); or a
+  point of a shape (its offset in the shape's frame), the pull there
+  moving and turning the shape.
 - **Grab** (`particles/grab.hpp`): a body held by a pointer, pulled to the
   point of the surface under it (`Surface::pick`: a ray against every
   triangle) by springs scaled to the mass they pull (a mass on a 3 Hz
@@ -207,6 +209,16 @@ hump's edge now steps in at most 67 ms, one stacked in the open in 6. None of th
     a second.
   - Paused, the held body is stepped alone (`stepAlone`: the others held
     still for the step), so it still meets the walls and the others.
+  - A shape, anywhere on it (`startOnShape`; `ParticleWorld::shapeAt`
+    finds the shape at a point and where on it): one spring at that
+    point, at its mass's strength. Alone that is a pin: let the pointer
+    stop and the shape spun on round it, faster as its speed went into the
+    turn (3 rad/s). So its turn is slowed as a grip 6 units across slows
+    it (the damping per unit mass over that disc's r² / 2): a triangle of
+    60 held near a corner and dragged at 60 units/s swings round until
+    the hold leads and settles (0.05 rad/s after 2 s), the hold 6.9 units
+    behind the pointer while it moves, on it when it stops. Whole: its
+    spin held at none; let go, it stops.
 
 ### Space: `ParticleSpace`
 
