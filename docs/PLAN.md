@@ -35,7 +35,7 @@ the agent writes its plan here, then stops.
 | ~~12a. The pose on the CPU~~ (done) | Opus | — | — |
 | ~~12c. Contacts with particles and walls~~ (done) | Opus | — | — |
 | ~~12d. Shapes meeting shapes~~ (done) | Opus | — | — |
-| 12b. Drawn on the surface | Simple, Opus reviews | no | — |
+| ~~12b. Drawn on the surface~~ (done; a shape's skin of pieces left) | Simple, Opus reviews | — | — |
 | 12e. Cone points: corners hopping over the mesh's vertices | Opus | yes | — |
 
 Done lately: `tools/compare.sh` (2026-12-06); the GPU taken out
@@ -238,6 +238,15 @@ And the shapes' energy drift (DESIGN.md, Shapes).
   by the pose (`meshBodies`, as the skins are now). Checked:
   close up over the hump, nothing through the surface; far, filled and
   outlined as now.
+  Done (2026-12-08): `meshBodies` draws each shape as it meets things
+  (DESIGN.md, Drawing the bodies), as its network or solid as one shape's
+  samples. Checked with a scratch program: a picture close up over the
+  hump's crest (the triangle of 60 bent over it, outline and round
+  corners on it, nothing hidden by the surface), its points' heights (none
+  more than 0.025 units under), and the solid look's samples last.
+  Left: a shape's drawing as a skin of pieces in their own colours (as a
+  body's skin is: `Skin`, bound to the pose, not to particles); its far
+  look in a host's resolve pass (the demo, when it is redone).
 - **12e. Cone points.** A corner's walk sweeping over a mesh vertex lands
   apart from one on the other side (the mesh's curvature sits at its
   vertices): up to 0.43 units on a square of 30 at the hump's crest. Ways:

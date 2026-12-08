@@ -245,8 +245,19 @@ and islands on threads took the physics from 9.9 to 4.7 ms a frame.
 ## Drawing the bodies (`draw/`)
 
 - `meshBodies` makes the bodies' triangles into one vertex buffer the host
-  draws, laid out by layer (`BodyLook`), the solid skins' shape samples
-  last.
+  draws, laid out by layer (`BodyLook`), the solid skins' and shapes' shape
+  samples last.
+- **A shape** is drawn as it meets things: its outline's inside cut into
+  pieces no wider than a cell (`triangulate`'s longest side), a band of its
+  radius along its outline (split as finely) and a round fan at each
+  corner, every point walked from its middle as its corners are, so it
+  bends over the hump with the surface. As its network: in the halos'
+  shade, its outline in the line colour, a wider rim under it if
+  selected; solid: as one shape's samples (its node colour's red and
+  green), lit as the surface under its middle. Close up over the hump's
+  crest, of 3,640 points of a triangle of 60 (corners, side middles and
+  middles of its triangles) none lies more than 0.025 units under the
+  surface (its band's diagonals, laid flat across it).
 - **The Structure look:** a particle is a dim halo at its true radius
   (where it collides) with a bright core (0.4 of it), its joins ribbons
   0.22 of the radius wide, coloured from the body's colour to blood red by
