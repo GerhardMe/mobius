@@ -12,13 +12,19 @@ namespace mobius
 // corners, sides and fills, places on the surface, and its check numbers)
 // read back on the next load instead of worked out again (the wormhole
 // scene: ~23 s laid, well under a second read). The file holds a hash of
-// everything that went into it (layingHash): the scene's text, the mesh
-// file, each object's SVG, and LAYING_VERSION, raised whenever the laying
+// everything that went into it (layingHash): the scene's text of what is
+// laid (its surface, scale and map, its objects, its frozen shape bodies:
+// Scene::load), the files given (the mesh, each object's SVG), and
+// LAYING_VERSION, raised whenever the laying
 // code changes what it makes; a file whose hash differs is laid out anew
 // and written over. Files go in .cache/ (kept out of git), named after the
 // scene (laidCachePath).
 // ---------------------------------------------------------------------------
-uint64_t layingHash(const std::string &sceneText, const std::vector<std::string> &files);
+// (Not the whole scene: its other bodies, not laid, can change and the
+// file still serve. Text, not the points worked out from it: the web's
+// maths library rounds a turned point differently, and the file is laid
+// natively for the web.)
+uint64_t layingHash(const std::string &layingText, const std::vector<std::string> &files);
 std::string laidCachePath(const std::string &scenePath);
 
 // Reads the laid-out results into objects (each already placed, its SVG

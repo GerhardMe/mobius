@@ -1,6 +1,5 @@
 #pragma once
 #include "mobius/particles/particle_world.hpp"
-#include "mobius/particles/skin.hpp"
 #include <cstdint>
 #include <glm/geometric.hpp>
 #include <glm/vec3.hpp>
@@ -69,30 +68,31 @@ struct BodyLook
     // filled in their halos' colour over the outline, so it shows only
     // round the edge, not in the gaps between halos.
     std::vector<int> filled;
-    // Bodies drawn solid: their skins (SkinSheet;
-    // none: null), each triangle of one written as a shape sample: its
-    // colour's bytes its shape's number (red low, green high), its
-    // light (blue: ambient, and the rest by how squarely the surface
-    // there faces the eye, either side) and 128 (alpha: a shape, as the
-    // laid shapes' samples are marked), raised as the halos are; for a
-    // host that resolves shapes into fills and outlines (the demo's
-    // resolve pass) after drawing them with the surface. A body drawn
-    // solid is not drawn as its network: its node colour's alpha 0 (no
-    // halos, no cores; its red and green then its shape's number) and
-    // its line colour's (no joins). Where it has broken it is drawn as
-    // its skin and discs: each of its particles that touches a torn
-    // triangle of the skin's body, or no whole one (a crumb), a disc
-    // (discShare of its radius: past 1/√3 of the spacing at a spacing
-    // twice the radius, so a piece's discs close up; at least the
-    // halo's size) in the same shape, so torn edges are round and what
-    // broke off stays, as the network showed it.
-    const SkinSheet *skins = nullptr;
-    float discShare = 1.2f;
-    // How far the shape samples are raised (units: one for all, not by
-    // each particle's radius as the halos, so a skin's pieces keep
-    // their layers' order however thick the limbs under them), each
-    // layer of a skin LAYER_LIFT of it more (its limbs laid in their
-    // own segments' planes part by a tenth of a unit on a curve).
+    // Bodies drawn solid (their node colour of alpha 0: no halos, no
+    // cores, no joins; its red and green then its shape's number, red low,
+    // green high): each triangle written as a shape sample, its colour's
+    // bytes its shape's number, its light (blue: ambient, and the rest by
+    // how squarely the surface there faces the eye, either side) and 128
+    // (alpha: a shape, as the laid shapes' samples are marked), for a host
+    // that resolves shapes into fills and outlines after drawing them with
+    // the surface (the demo's resolve pass). A body of particles: a disc of
+    // each one's radius, a band along each distance as wide as its ends (a
+    // lattice filled, a limb tapering, a circle one disc; where it broke,
+    // what broke off apart); a shape: its drawing (Shape::drawing), each
+    // piece the shape number pieceShapes gives it (per body id, per piece;
+    // none: the node colour's), each a layer nearer than the one before
+    // (LAYER_LIFT of solidLift more: a head's eyes over it). All raised
+    // solidLift (units: one for all, not by each particle's radius as the
+    // halos).
+    std::vector<std::vector<int>> pieceShapes;
+    // Drawn solid, a body's particles' radii scaled by this (per body id;
+    // none: 1): a limb as wide as its drawing (its collision radius is
+    // JointedBody::LIMB_THICKNESS of it).
+    std::vector<float> solidScale;
+    // As their network (debug), a shape's pieces' colours (per body id, per
+    // piece; none: the node colour), each filled DEBUG_FILL opaque.
+    std::vector<std::vector<Rgba>> pieceColours;
+    static constexpr float DEBUG_FILL = 0.45f;
     float solidLift = 1.0f;
     float ambient = 0.3f;
 };
@@ -112,8 +112,8 @@ struct BodyVertex
 // breaking, every core going to blood with its worst angle; the shapes in
 // their halo shade with their outline, in pieces walked from their middle;
 // discs' rims and ribbons' middles walked out along the surface, lifted
-// towards the camera; bodies drawn solid: their skins' and their shapes'
-// shape samples, last). Into out (cleared first).
+// towards the camera; the bodies drawn solid: their shape samples, last).
+// Into out (cleared first).
 // ---------------------------------------------------------------------------
 void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const BodyLook &look,
                 std::vector<BodyVertex> &out);

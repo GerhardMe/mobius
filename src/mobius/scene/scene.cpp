@@ -44,6 +44,7 @@ bool Scene::loadText(const std::string &text, const std::string &path, const std
     const std::vector<float> m = json::getNumbers(text, "moments");
     if (!m.empty())
         moments = m;
+    std::vector<std::string> bodyTexts; // per body (the laying's hash: frozen shapes')
     for (const std::string &b : json::getObjectArray(text, "bodies"))
     {
         BodySpec spec;
@@ -97,6 +98,7 @@ bool Scene::loadText(const std::string &text, const std::string &path, const std
         if (simple)
             spec.material = simpleMaterial();
         bodies.push_back(spec);
+        bodyTexts.push_back(b);
     }
     if (surfaceFile.empty() || !surface.load(surfacesDir + "/" + surfaceFile, scale))
     {
@@ -149,12 +151,23 @@ bool Scene::loadText(const std::string &text, const std::string &path, const std
             return false;
         inputs.push_back(objectsDir + "/" + file);
     }
-    // Frozen shape bodies: laid as the objects are, their drawings.
+    // Frozen shape bodies: laid as the objects are, their drawings. What is
+    // laid, as text, for the laid cache's hash.
+    std::string layingText = surfaceFile;
+    char number[32];
+    for (const float v : std::vector<float>{scale, mapSize.x, mapSize.y})
+    {
+        snprintf(number, sizeof number, " %.9g", static_cast<double>(v));
+        layingText += number;
+    }
+    layingText += "\n" + objectsText;
     laidBodies.clear();
     for (size_t k = 0; k < bodies.size();)
         if (bodies[k].frozen && bodies[k].shapeBody())
         {
             laid.add(bodies[k].drawing(), bodies[k].file.empty() ? bodies[k].shape : bodies[k].file, bodies[k].place3);
+            layingText += "\n" + bodyTexts[k];
+            bodyTexts.erase(bodyTexts.begin() + static_cast<long>(k));
             if (!bodies[k].file.empty())
                 inputs.push_back(objectsDir + "/" + bodies[k].file);
             laidBodies.push_back(bodies[k]);
@@ -163,7 +176,7 @@ bool Scene::loadText(const std::string &text, const std::string &path, const std
         else
             k++;
     if (!laid.objects.empty())
-        laid.lay(surface, walls, laidCachePath(path), layingHash(text, inputs));
+        laid.lay(surface, walls, laidCachePath(path), layingHash(layingText, inputs));
     loadedWalls.assign(surface.triangles.size(), {});
     for (size_t t = 0; t + 1 < walls.start.size(); t++)
         loadedWalls[t].assign(walls.walls.begin() + walls.start[t], walls.walls.begin() + walls.start[t + 1]);
@@ -513,16 +526,24 @@ ParticleBody Scene::add(ParticleWorld &world, const BodySpec &spec, std::shared_
             auto made = std::make_shared<JointedBody>(addJointedBody(
                 world, {tri, surface.chartPoint(spec.place3)}, drawing, spec.spacing, spec.material, alongX, alongY));
             body = made->rigid;
-            ParticleBody whole = body; // set moving, all of it
+            ParticleBody limbs; // set moving, all of it
             for (const JointedBody::Limb &limb : made->limbs)
-                whole.particles.insert(whole.particles.end(), limb.particles.begin(), limb.particles.end());
-            setParticleBodyVelocity(world, whole, at, along * spec.speed);
+                limbs.particles.insert(limbs.particles.end(), limb.particles.begin(), limb.particles.end());
+            setParticleBodyVelocity(world, limbs, at, along * spec.speed);
+            if (body.shape >= 0)
+                setShapeVelocity(world, body.shape, {tri, surface.chartPoint(spec.place3)}, along * spec.speed, alongX,
+                                 alongY);
             if (jointed)
                 *jointed = made;
             world.setBreaking(body.body, spec.material.breakStretch, spec.material.breakBend, spec.material.breakEnergy);
             return body;
         }
         std::vector<std::vector<Vec2>> loops = spec.outlined() ? spec.outlines() : spec.svg.loops();
+        std::vector<int> loopPiece; // a drawing's: each loop's element (its shape's drawing)
+        if (!spec.outlined())
+            for (const SvgShape::Outline &o : spec.svg.outlines)
+                if (o.closed)
+                    loopPiece.push_back(o.element);
         for (std::vector<Vec2> &loop : loops)
             for (Vec2 &p : loop)
                 p = unturned(p);
@@ -538,15 +559,9 @@ ParticleBody Scene::add(ParticleWorld &world, const BodySpec &spec, std::shared_
                 setParticleBodyVelocity(world, body, at, along * spec.speed);
                 return body;
             }
-            body = addShapeBody(world, from, loops, spec.tolerance, mass, spec.material, alongX, alongY);
+            body = addShapeBody(world, from, loops, spec.tolerance, mass, spec.material, alongX, alongY, loopPiece);
             if (body.shape >= 0)
-            {
-                // Its velocity carried to its middle, as its axis was.
-                const Vec2 middle = shapeArea(loops).middle;
-                Vec2 velocity = along * spec.speed;
-                space->move(from, alongX * middle.x + alongY * middle.y, &velocity);
-                world.shapes()[body.shape].velocity = velocity;
-            }
+                setShapeVelocity(world, body.shape, from, along * spec.speed, alongX, alongY);
             return body;
         }
         body = addParticleFill(world, {tri, surface.chartPoint(spec.place3)}, loops, spec.spacing, spec.material,

@@ -12,8 +12,8 @@ static float cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
 static Vec2 perp(Vec2 v) { return {-v.y, v.x}; } // v turned a quarter counter-clockwise
 
 // ---------------------------------------------------------------------------
-// addParticle, addDistance, addAngle, addPin, removeConstraint,
-// setApart, addSpring — see the header. Rests are measured as the constraints will
+// addParticle, addDistance, addAngle, addPin, addShapeJoint, addShapeAngle,
+// removeConstraint, setApart, addSpring — see the header. Rests are measured as the constraints will
 // measure them.
 // ---------------------------------------------------------------------------
 int ParticleWorld::addParticle(SpacePoint at, float radius, float mass, int body, float drag)
@@ -48,6 +48,27 @@ int ParticleWorld::addAngle(int i, int j, int k, float compliance, float damping
 int ParticleWorld::addPin(int a, SpacePoint target, float compliance)
 {
     return keep({Kind::Pin, a, -1, -1, 0.0f, compliance, target});
+}
+
+int ParticleWorld::addShapeJoint(int particle, int shape, float compliance)
+{
+    const Shape &s = shapeBodies[shape];
+    const Vec2 d = towards(s.at, points[particle].at);
+    Constraint c{Kind::ShapeJoint, particle, -1, shape, 0.0f,
+                 space.flat ? compliance : std::max(compliance, distanceFloor), points[particle].at};
+    c.offset = {d.dot(s.axis), s.hand * d.dot(perp(s.axis))};
+    return keep(c);
+}
+
+int ParticleWorld::addShapeAngle(int shape, Vec2 offset, int j, int k, float compliance, float damping, float limit)
+{
+    const ShapePoint i = placeShapePoint(shapeBodies[shape], offset);
+    const Vec2 u = towards(points[j].at, i.at), w = towards(points[j].at, points[k].at);
+    const float angle = fastAtan2(cross(u, w), u.dot(w));
+    Constraint c{Kind::ShapeAngle, k, j, shape, angle, space.flat ? compliance : std::max(compliance, angleFloor), i.at,
+                 angle, damping, angle, limit};
+    c.offset = offset;
+    return keep(c);
 }
 
 int ParticleWorld::keep(const Constraint &c)
@@ -256,8 +277,12 @@ void ParticleWorld::split(const std::vector<int> &hit)
 void ParticleWorld::removeBody(int body)
 {
     for (size_t k = 0; k < constraints.size(); k++)
-        if (constraints[k].kind != Kind::None && points[constraints[k].a].body == body)
+    {
+        const Constraint &c = constraints[k];
+        const bool onShape = c.kind == Kind::ShapeJoint || c.kind == Kind::ShapeAngle;
+        if (c.kind != Kind::None && (points[c.a].body == body || (onShape && shapeBodies[c.c].body == body)))
             removeConstraint(static_cast<int>(k));
+    }
     for (Spring &s : springs)
     {
         if (s.particle >= 0 && (points[s.particle].body == body || (s.reaction >= 0 && points[s.reaction].body == body)))
@@ -315,6 +340,8 @@ void ParticleWorld::step(float dt)
     dt = std::min(dt, MAX_FRAME);
     if (dt <= 0.0f)
         return;
+    if (shapeNear.size() < shapeBodies.size())
+        shapeNear.resize(shapeBodies.size()); // (before the threads push shapes: shiftAt)
     const int steps = static_cast<int>(std::ceil(dt / MAX_STEP));
     const float h = dt / static_cast<float>(steps * substeps);
     for (int s = 0; s < steps; s++)
@@ -738,7 +765,9 @@ void ParticleWorld::moveParticles(std::vector<Particle> &moved, float h) const
 
 // ---------------------------------------------------------------------------
 // solve, findIslands — see the header. Islands: the particles joined by
-// constraints (union-find), each constraint filed under its particles'.
+// constraints (union-find; a shape one more, after the particles, so what
+// holds to one shape is one island), each constraint filed under its
+// particles'.
 // ---------------------------------------------------------------------------
 void ParticleWorld::solve(Constraint &c, float h)
 {
@@ -755,12 +784,18 @@ void ParticleWorld::solve(Constraint &c, float h)
     case Kind::Pin:
         solvePin(c, h);
         break;
+    case Kind::ShapeJoint:
+        solveShapeJoint(c, h);
+        break;
+    case Kind::ShapeAngle:
+        solveShapeAngle(c, h);
+        break;
     }
 }
 
 void ParticleWorld::findIslands()
 {
-    std::vector<int> root(points.size());
+    std::vector<int> root(points.size() + shapeBodies.size());
     for (size_t i = 0; i < root.size(); i++)
         root[i] = static_cast<int>(i);
     auto find = [&](int i)
@@ -779,8 +814,15 @@ void ParticleWorld::findIslands()
             join(c.a, c.b);
             join(c.b, c.c);
         }
+        else if (c.kind == Kind::ShapeJoint)
+            join(c.a, static_cast<int>(points.size()) + c.c);
+        else if (c.kind == Kind::ShapeAngle)
+        {
+            join(c.a, c.b);
+            join(c.b, static_cast<int>(points.size()) + c.c);
+        }
     }
-    std::vector<int> islandOf(points.size(), -1);
+    std::vector<int> islandOf(root.size(), -1);
     islands.clear();
     for (size_t k = 0; k < constraints.size(); k++)
     {

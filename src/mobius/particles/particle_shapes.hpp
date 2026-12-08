@@ -87,23 +87,27 @@ ParticleFill addParticleFill(ParticleWorld &world, SpacePoint centre, const std:
                              Vec2 y = {0.0f, 1.0f}, bool anyLoop = false, int body = -1);
 
 // A shape body (ParticleWorld::Shape: a pose, its corners walked from its
-// middle; it never breaks): a drawing's outline. Each closed outline that
-// lies inside no other (an outer one; what lies inside, holes and marks
-// drawn on it, is the skin's, not the body's) simplified to within
+// middle; it never breaks): a drawing's outline. The closed outlines that
+// lie inside no other (outer ones; what lies wholly inside, holes and
+// marks drawn on it, is drawn, not met), as one outline round them where
+// they overlap (unionLoops: a head and its eyes), each simplified to within
 // `tolerance` (Douglas–Peucker: a circle's 64 corners a few), each corner
 // round, of the material's radius, set in from the drawn corner by it (each
 // side moved in by the radius, the corner where two meet), so the rounded
 // sides lie on the drawing's. Its mass `mass` (the whole), its middle and
 // turning inertia the drawing's (its area's, by the even-odd rule, holes
 // taken out); laid as addParticleFill's (centre's chart, x, y the
-// drawing's axes there). Its body's shape: ParticleBody::shape. A circle
+// drawing's axes there). Its drawing (Shape::drawing): every loop as
+// drawn, grouped by loopPiece (each loop's piece number; none: all piece
+// 0), the pieces in order of their first loop. Its body's shape:
+// ParticleBody::shape. A circle
 // (one particle of the radius given and the mass) is addParticleCircle:
 // uniform, nothing about it turns to show. The mass of a shape as a
 // lattice of `spacing` with particles of `particleMass` would weigh:
 // shapeMass.
 ParticleBody addShapeBody(ParticleWorld &world, SpacePoint centre, const std::vector<std::vector<Vec2>> &loops,
                           float tolerance, float mass, const ParticleMaterial &material, Vec2 x = {1.0f, 0.0f},
-                          Vec2 y = {0.0f, 1.0f});
+                          Vec2 y = {0.0f, 1.0f}, const std::vector<int> &loopPiece = {}, int body = -1);
 ParticleFill addParticleCircle(ParticleWorld &world, SpacePoint centre, float radius, float mass,
                                const ParticleMaterial &material, int body = -1);
 // The area of the loops (even-odd), their middle and their turning inertia
@@ -117,6 +121,11 @@ struct ShapeArea
 };
 ShapeArea shapeArea(const std::vector<std::vector<Vec2>> &loops);
 float shapeMass(float area, float spacing, float particleMass);
+// Closed loops as the outline of what lies inside any of them (their
+// union: overlapping shapes, as a head and its eyes, one outline round
+// them all), each counter-clockwise; loops that meet none come back as
+// they were (turned counter-clockwise).
+std::vector<std::vector<Vec2>> unionLoops(const std::vector<std::vector<Vec2>> &loops);
 // A closed loop simplified to within tolerance (Douglas–Peucker; at
 // least three corners kept).
 std::vector<Vec2> simplifyLoop(const std::vector<Vec2> &loop, float tolerance);
@@ -135,5 +144,10 @@ ParticleBody addParticleBall(ParticleWorld &world, SpacePoint centre, float radi
 // Gives every particle of a body the same velocity (each in its own
 // chart: v given in from's chart, turned as the world sees its charts).
 void setParticleBodyVelocity(ParticleWorld &world, const ParticleBody &body, SpacePoint from, Vec2 v);
+// A shape's velocity set to v (given in centre's chart, where its drawing
+// was laid: addShapeBody's centre, x and y), carried to its middle as its
+// axis was.
+void setShapeVelocity(ParticleWorld &world, int shape, SpacePoint centre, Vec2 v, Vec2 x = {1.0f, 0.0f},
+                      Vec2 y = {0.0f, 1.0f});
 
 } // namespace mobius

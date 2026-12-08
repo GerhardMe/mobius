@@ -22,11 +22,11 @@ static uint64_t fnv(const void *data, size_t n, uint64_t h)
     return h;
 }
 
-uint64_t layingHash(const std::string &sceneText, const std::vector<std::string> &files)
+uint64_t layingHash(const std::string &layingText, const std::vector<std::string> &files)
 {
     uint64_t h = 14695981039346656037ull;
     h = fnv(&LAYING_VERSION, sizeof(LAYING_VERSION), h);
-    h = fnv(sceneText.data(), sceneText.size(), h);
+    h = fnv(layingText.data(), layingText.size(), h);
     for (const std::string &path : files)
     {
         std::ifstream in(path, std::ios::binary);
