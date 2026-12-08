@@ -1,28 +1,32 @@
 #include "mobius/surface/surface.hpp"
+#include "mobius/surface/surface_ray.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <exception>
 #include <map>
 #include <tuple>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <glm/geometric.hpp>
-#include "geometrycentral/surface/meshio.h"
-#include "geometrycentral/surface/parameterize.h"
-#include "geometrycentral/surface/trace_geodesic.h"
-#include "geometrycentral/surface/vector_heat_method.h"
-
-using namespace geometrycentral;
-using namespace geometrycentral::surface;
 
 namespace mobius
 {
-struct Surface::Mesh
+namespace
 {
-    std::unique_ptr<ManifoldSurfaceMesh> mesh;
-    std::unique_ptr<VertexPositionGeometry> geometry;
-    std::unique_ptr<CornerData<Vector2>> uvs;
-    std::unique_ptr<VectorHeatMethodSolver> solver; // aim's log maps; made when first needed
+// A 2D vector in doubles, for the fill's chart (fillRegion's polygons).
+struct Vector2
+{
+    double x, y;
 };
+Vector2 operator+(Vector2 a, Vector2 b) { return {a.x + b.x, a.y + b.y}; }
+Vector2 operator-(Vector2 a, Vector2 b) { return {a.x - b.x, a.y - b.y}; }
+Vector2 operator*(Vector2 a, double k) { return {a.x * k, a.y * k}; }
+double dot(Vector2 a, Vector2 b) { return a.x * b.x + a.y * b.y; }
+double cross(Vector2 a, Vector2 b) { return a.x * b.y - a.y * b.x; }
+double norm(Vector2 a) { return std::sqrt(dot(a, a)); }
+} // namespace
 
 Surface::Surface() = default;
 Surface::~Surface() = default;
@@ -33,11 +37,11 @@ Surface &Surface::operator=(Surface &&) noexcept = default;
 // measureCurvature — totalCurvature (see the header): 2π for every vertex
 // (π on an open edge), less every triangle's corner angles (in doubles).
 // ---------------------------------------------------------------------------
-void Surface::measureCurvature(ManifoldSurfaceMesh &m)
+void Surface::measureCurvature(const std::vector<uint8_t> &onEdge)
 {
     totalCurvature = 0.0;
-    for (Vertex v : m.vertices())
-        totalCurvature += v.isBoundary() ? M_PI : 2.0 * M_PI;
+    for (size_t v = 0; v < positions.size(); v++)
+        totalCurvature += onEdge[v] ? M_PI : 2.0 * M_PI;
     for (const std::array<int, 3> &t : triangles)
         for (int c = 0; c < 3; c++)
         {
@@ -51,14 +55,17 @@ void Surface::measureCurvature(ManifoldSurfaceMesh &m)
 }
 
 // ---------------------------------------------------------------------------
-// load — see the header. geometry-central reads the file and builds its
-// manifold mesh, throwing where it cannot (a missing file, an edge in more
-// than two triangles, a vertex with more than one fan); the plain arrays are
-// then copied out of it. A file without UVs leaves every corner's at zero.
+// load — see the header. The OBJ read line by line: "v x y z", "vt u v",
+// "f" with three corners (each "v", "v/t", "v/t/n" or "v//n", indices from
+// 1, or negative: from the end). Then checked: every side in at most two
+// triangles, and the triangles round each vertex one fan (joined side to
+// side, round or from open edge to open edge); counted: V − E + F (V the
+// vertices the triangles use), the loops of open edges. A file without UVs
+// (or all of them zero) has none.
 // ---------------------------------------------------------------------------
 bool Surface::load(const std::string &path, float scale)
 {
-    mesh.reset();
+    loadedOk = false;
     this->scale = scale;
     positions.clear();
     triangles.clear();
@@ -68,86 +75,182 @@ bool Surface::load(const std::string &path, float scale)
     charts.clear();
     totalCurvature = 0.0;
     eulerCharacteristic = boundaryLoops = 0;
-
-    auto read = std::make_unique<Mesh>();
-    try
-    {
-        std::tie(read->mesh, read->geometry, read->uvs) = readParameterizedManifoldSurfaceMesh(path);
-    }
-    catch (const std::exception &e)
-    {
-        fprintf(stderr, "Surface: cannot use %s: %s\n", path.c_str(), e.what());
-        return false;
-    }
-    ManifoldSurfaceMesh &m = *read->mesh;
-    if (!m.isTriangular())
-    {
-        fprintf(stderr, "Surface: cannot use %s: not all of its faces are triangles\n", path.c_str());
-        return false;
-    }
-
-    positions.reserve(m.nVertices());
-    for (Vertex v : m.vertices())
-    {
-        const Vector3 p = read->geometry->vertexPositions[v];
-        positions.push_back(glm::vec3(static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)) *
-                            scale);
-    }
-    bool hasUvs = false;
-    triangles.reserve(m.nFaces());
-    uvs.reserve(3 * m.nFaces());
-    for (Face f : m.faces())
-    {
-        std::array<int, 3> t{};
-        int k = 0;
-        for (Halfedge h : f.adjacentHalfedges())
-        {
-            t[k++] = static_cast<int>(h.vertex().getIndex());
-            const Vector2 uv = (*read->uvs)[h.corner()];
-            uvs.push_back({static_cast<float>(uv.x), static_cast<float>(uv.y)});
-            hasUvs = hasUvs || uv.x != 0.0 || uv.y != 0.0;
-        }
-        triangles.push_back(t);
-    }
-    eulerCharacteristic = m.eulerCharacteristic();
-    boundaryLoops = static_cast<int>(m.nBoundaryLoops());
-    const char *uvSource = hasUvs ? "UVs" : "no UVs";
-    if (!hasUvs)
-    {
+    auto refuse = [&](const std::string &why) {
+        fprintf(stderr, "Surface: cannot use %s: %s\n", path.c_str(), why.c_str());
+        positions.clear();
+        triangles.clear();
         uvs.clear();
-        // A disk-like mesh (one open edge loop, no holes or handles) is
-        // flattened by geometry-central; its layout scaled into the unit
-        // square, its shape kept.
-        if (boundaryLoops == 1 && eulerCharacteristic == 1)
+        return false;
+    };
+
+    std::ifstream in(path);
+    if (!in)
+        return refuse("cannot open it");
+    std::vector<Vec2> texture;
+    std::vector<std::array<int, 3>> cornerUv; // per triangle, its corners' vt (−1: none)
+    std::string line;
+    int lineNumber = 0;
+    while (std::getline(in, line))
+    {
+        lineNumber++;
+        std::istringstream words(line);
+        std::string kind;
+        words >> kind;
+        if (kind == "v")
         {
-            const VertexData<Vector2> flat = parameterizeDisk(m, *read->geometry);
-            Vector2 lo = flat[m.vertex(0)], hi = lo;
-            for (Vertex v : m.vertices())
+            double x = 0.0, y = 0.0, z = 0.0;
+            words >> x >> y >> z;
+            positions.push_back(glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)) * scale);
+        }
+        else if (kind == "vt")
+        {
+            double u = 0.0, v = 0.0;
+            words >> u >> v;
+            texture.push_back({static_cast<float>(u), static_cast<float>(v)});
+        }
+        else if (kind == "f")
+        {
+            std::array<int, 3> t{}, uv{-1, -1, -1};
+            std::string corner;
+            int k = 0;
+            while (words >> corner)
             {
-                lo = componentwiseMin(lo, flat[v]);
-                hi = componentwiseMax(hi, flat[v]);
-            }
-            const double size = std::max({hi.x - lo.x, hi.y - lo.y, 1e-12});
-            for (const std::array<int, 3> &t : triangles)
-                for (int c = 0; c < 3; c++)
+                if (k == 3)
+                    return refuse("not all of its faces are triangles (line " + std::to_string(lineNumber) + ")");
+                const size_t slash = corner.find('/');
+                auto index = [](const std::string &text, int count) {
+                    const int i = std::stoi(text);
+                    return i < 0 ? count + i : i - 1;
+                };
+                t[k] = index(corner.substr(0, slash), static_cast<int>(positions.size()));
+                if (slash != std::string::npos)
                 {
-                    const Vector2 p = (flat[m.vertex(t[c])] - lo) / size;
-                    uvs.push_back({static_cast<float>(p.x), static_cast<float>(p.y)});
+                    const size_t next = corner.find('/', slash + 1);
+                    const std::string vt = corner.substr(slash + 1, next == std::string::npos ? std::string::npos : next - slash - 1);
+                    if (!vt.empty())
+                        uv[k] = index(vt, static_cast<int>(texture.size()));
                 }
-            uvSource = "UVs by flattening";
+                k++;
+            }
+            if (k != 3)
+                return refuse("not all of its faces are triangles (line " + std::to_string(lineNumber) + ")");
+            for (int c : t)
+                if (c < 0 || c >= static_cast<int>(positions.size()))
+                    return refuse("a face names a vertex it does not have (line " + std::to_string(lineNumber) + ")");
+            triangles.push_back(t);
+            cornerUv.push_back(uv);
         }
     }
+    if (triangles.empty())
+        return refuse("it has no triangles");
+
+    // Its UVs: every corner's, unless any is missing or all are zero.
+    bool hasUvs = true, anyNonZero = false;
+    for (const std::array<int, 3> &uv : cornerUv)
+        for (int c : uv)
+        {
+            hasUvs = hasUvs && c >= 0 && c < static_cast<int>(texture.size());
+            anyNonZero = anyNonZero || (hasUvs && (texture[c].x != 0.0f || texture[c].y != 0.0f));
+        }
+    if (hasUvs && anyNonZero)
+        for (const std::array<int, 3> &uv : cornerUv)
+            for (int c : uv)
+                uvs.push_back(texture[c]);
+
+    // Manifold: each side (either way round) in one or two triangles; the
+    // triangles round each vertex one fan.
+    std::map<std::pair<int, int>, int> sideCount;
+    for (const std::array<int, 3> &t : triangles)
+    {
+        if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0])
+            return refuse("a triangle uses one vertex twice");
+        for (int k = 0; k < 3; k++)
+            if (++sideCount[{std::min(t[k], t[(k + 1) % 3]), std::max(t[k], t[(k + 1) % 3])}] > 2)
+                return refuse("an edge is in more than two triangles");
+    }
+    std::vector<std::vector<int>> around(positions.size());
+    for (size_t f = 0; f < triangles.size(); f++)
+        for (int v : triangles[f])
+            around[v].push_back(static_cast<int>(f));
+    std::vector<uint8_t> used(positions.size(), 0), onEdge(positions.size(), 0);
+    for (size_t v = 0; v < positions.size(); v++)
+    {
+        if (around[v].empty())
+            continue;
+        used[v] = 1;
+        // The triangles round v joined across the sides they share at v:
+        // one group (walked from the first) if v is a fan.
+        std::vector<char> reached(around[v].size(), 0);
+        std::vector<size_t> stack = {0};
+        reached[0] = 1;
+        size_t count = 1;
+        while (!stack.empty())
+        {
+            const std::array<int, 3> &a = triangles[around[v][stack.back()]];
+            stack.pop_back();
+            for (size_t j = 0; j < around[v].size(); j++)
+            {
+                if (reached[j])
+                    continue;
+                const std::array<int, 3> &b = triangles[around[v][j]];
+                int shared = 0; // vertices besides v the two share
+                for (int x : a)
+                    for (int y : b)
+                        shared += x == y && x != static_cast<int>(v);
+                if (shared > 0)
+                {
+                    reached[j] = 1;
+                    count++;
+                    stack.push_back(j);
+                }
+            }
+        }
+        if (count != around[v].size())
+            return refuse("its triangles round vertex " + std::to_string(v) + " are not one fan");
+    }
+    // V − E + F, and the open edges' loops (each open edge's ends joined:
+    // a loop per group).
+    int vertices = 0;
+    for (uint8_t u : used)
+        vertices += u;
+    std::map<int, std::vector<int>> openNext;
+    for (const auto &[side, count] : sideCount)
+        if (count == 1)
+        {
+            onEdge[side.first] = onEdge[side.second] = 1;
+            openNext[side.first].push_back(side.second);
+            openNext[side.second].push_back(side.first);
+        }
+    eulerCharacteristic = vertices - static_cast<int>(sideCount.size()) + static_cast<int>(triangles.size());
+    std::set<int> visited;
+    for (const auto &[start, next] : openNext)
+    {
+        if (visited.count(start))
+            continue;
+        boundaryLoops++;
+        std::vector<int> stack = {start};
+        visited.insert(start);
+        while (!stack.empty())
+        {
+            const int u = stack.back();
+            stack.pop_back();
+            for (int w : openNext[u])
+                if (visited.insert(w).second)
+                    stack.push_back(w);
+        }
+    }
+    const char *uvSource = uvs.empty() ? "no UVs" : "UVs";
     buildUvGrid();
     findSeams();
     findNeighbours();
     buildCharts();
-    measureCurvature(m);
+    measureCurvature(onEdge);
     printf("Surface: %s, %zu vertices, %zu triangles, Euler characteristic %d, %d boundary loop%s, %s\n",
            path.c_str(), positions.size(), triangles.size(), eulerCharacteristic, boundaryLoops,
            boundaryLoops == 1 ? "" : "s", uvSource);
     printf("Surface: total curvature %.4f, 2π × %d = %.4f\n", totalCurvature, eulerCharacteristic,
            2.0 * M_PI * eulerCharacteristic);
-    mesh = std::move(read);
+    loadedOk = true;
     return true;
 }
 
@@ -325,84 +428,77 @@ void Surface::frame(const Place &place, glm::vec3 &x, glm::vec3 &y) const
 }
 
 // ---------------------------------------------------------------------------
-// walk — see the header. `along` is put in the triangle's corner weights
-// (the shift d1 (p1 − p0) + d2 (p2 − p0) nearest it, the corners shifted by
-// −d1 − d2, d1, d2), the form geometry-central's trace takes; it ends on a
-// triangle, or on an edge or corner where it hit an open edge, then moved
-// into a triangle there.
+// walk, trace — see the header: `along` laid into the triangle's chart, and
+// walked (walkSurfaceRay) its length, or to an open edge.
 // ---------------------------------------------------------------------------
 bool Surface::walk(const Place &from, glm::vec3 along, Place &out) const
 {
     return trace(from, along, out, nullptr);
 }
 
-bool Surface::trace(const Place &from, glm::vec3 along, Place &out, glm::vec3 *arriving) const
+bool Surface::trace(const Place &from, glm::vec3 along, Place &out, glm::vec3 *arriving,
+                    std::vector<Place> *path) const
 {
-    // No step (a corner at the object's own origin) stays put: the trace
-    // cannot take a step of no length.
-    if (glm::length(along) <= AIM_CLOSE)
+    // No step (a corner at the object's own origin) stays put.
+    const float length = glm::length(along);
+    if (path)
+        path->push_back(from);
+    if (length <= AIM_CLOSE)
     {
         out = from;
         if (arriving)
             *arriving = glm::vec3(0.0f);
+        if (path)
+            path->push_back(from);
         return true;
     }
-    const std::array<int, 3> &t = triangles[from.triangle];
-    const glm::vec3 e1 = positions[t[1]] - positions[t[0]], e2 = positions[t[2]] - positions[t[0]];
-    const double a = glm::dot(e1, e1), b = glm::dot(e1, e2), c = glm::dot(e2, e2);
-    const double r1 = glm::dot(e1, along), r2 = glm::dot(e2, along);
-    const double det = a * c - b * b;
-    if (std::fabs(det) < 1e-18)
+    int triangle = from.triangle;
+    Vec2 point = chartPoint(from), way = chartDirection(triangle, along);
+    const float l = way.length();
+    if (l <= 0.0f)
     {
         out = from;
         if (arriving)
             *arriving = glm::vec3(0.0f);
         return false;
     }
-    const double d1 = (r1 * c - r2 * b) / det, d2 = (a * r2 - b * r1) / det;
-    const Face face = mesh->mesh->face(from.triangle);
-    const TraceGeodesicResult result =
-        traceGeodesic(*mesh->geometry, face, Vector3{from.w0, from.w1, from.w2}, Vector3{-d1 - d2, d1, d2});
-    const SurfacePoint end = result.endPoint.inSomeFace();
-    out = {static_cast<int>(end.face.getIndex()), static_cast<float>(end.faceCoords.x),
-           static_cast<float>(end.faceCoords.y), static_cast<float>(end.faceCoords.z)};
+    way = way * (1.0f / l);
+    const float gone = walkSurfaceRay(*this, triangle, point, way, length,
+                                      [&](int t, Vec2 at, Vec2, float sofar, float) {
+                                          if (path && sofar > 0.0f)
+                                              path->push_back(placeAt(t, at));
+                                          return false;
+                                      });
+    out = placeAt(triangle, point);
+    if (path)
+        path->push_back(out);
     if (arriving)
-    {
-        // The trace's ending direction is in its end point's tangent space:
-        // a face's (its tangent basis) where it ends inside one; where it
-        // stopped on an open edge, the way it set off laid on the end's
-        // triangle instead.
-        glm::vec3 way(0.0f);
-        if (result.endPoint.type == SurfacePointType::Face)
-        {
-            mesh->geometry->requireFaceTangentBasis();
-            const Vector3 b0 = mesh->geometry->faceTangentBasis[end.face][0];
-            const Vector3 b1 = mesh->geometry->faceTangentBasis[end.face][1];
-            way = glm::vec3(b0.x, b0.y, b0.z) * static_cast<float>(result.endingDir.x) +
-                  glm::vec3(b1.x, b1.y, b1.z) * static_cast<float>(result.endingDir.y);
-        }
-        else
-        {
-            const glm::vec3 n = normal(out);
-            way = along - n * glm::dot(n, along);
-        }
-        const float length = glm::length(way);
-        *arriving = length > 0.0f ? way / length : glm::vec3(0.0f);
-    }
-    return !result.hitBoundary;
+        *arriving = glm::normalize(chartDirection3D(triangle, way));
+    return gone >= length * (1.0f - 1e-5f);
+}
+
+// The place a point of a triangle's chart is (its corners' weights).
+Surface::Place Surface::placeAt(int triangle, Vec2 point) const
+{
+    const Chart &c = charts[triangle];
+    const Vec2 a = c.corner[1], b = c.corner[2];
+    const float det = a.x * b.y - a.y * b.x;
+    if (std::fabs(det) < 1e-12f)
+        return {triangle, 1.0f, 0.0f, 0.0f};
+    const float w1 = (point.x * b.y - point.y * b.x) / det, w2 = (a.x * point.y - a.y * point.x) / det;
+    return {triangle, 1.0f - w1 - w2, w1, w2};
 }
 
 // ---------------------------------------------------------------------------
-// aim — see the header. A way is turned between level units along the
-// triangle (3D) and geometry-central's tangent space at from (its face's
-// tangent basis, mesh units). A guess is shot (traced with its path); each
-// miss, the target less where the walk ended, laid along the triangle at
-// from, is added to the way, which corrects it well while the surface bends
-// little over the miss. The first guess is the straight line to the target
-// laid along the triangle: on a surface curving gently against the way's
-// length it lands in a few shots, and costs no log map. Only a target it
-// misses (a long way round curvature) is aimed at again from the log map's
-// guess, the log map made then (once per call, for all such targets).
+// aim — see the header. A guess is shot (walked with its path); each miss,
+// the target less where the walk ended, laid along the triangle at from, is
+// added to the way, which corrects it well while the surface bends little
+// over the miss. The first guess is the straight line to the target laid
+// along the triangle: on a surface curving gently against the way's length
+// it lands in a few shots. Only a target it misses (a long way round
+// curvature) is aimed at again from the triangles round from unfolded flat
+// (unfold: the way to the target in that flat chart), made then (once per
+// call, for all such targets).
 // ---------------------------------------------------------------------------
 void Surface::aim(const Place &from, const std::vector<Place> &targets, std::vector<glm::vec3> &ways,
                   std::vector<std::vector<Place>> *paths) const
@@ -410,28 +506,18 @@ void Surface::aim(const Place &from, const std::vector<Place> &targets, std::vec
     ways.assign(targets.size(), glm::vec3(0.0f));
     if (paths)
         paths->assign(targets.size(), {});
-    VertexPositionGeometry &geometry = *mesh->geometry;
-    geometry.requireFaceTangentBasis();
-    const Face face = mesh->mesh->face(from.triangle);
-    const SurfacePoint start(face, Vector3{from.w0, from.w1, from.w2});
-    std::unique_ptr<VertexData<Vector2>> logMap; // made when a straight guess misses
-    const Vector3 b0 = geometry.faceTangentBasis[face][0], b1 = geometry.faceTangentBasis[face][1];
-    const glm::vec3 basis0(b0.x, b0.y, b0.z), basis1(b1.x, b1.y, b1.z);
     const glm::vec3 n = normal(from);
-    auto toPlace = [](const SurfacePoint &p) {
-        const SurfacePoint inFace = p.inSomeFace();
-        return Place{static_cast<int>(inFace.face.getIndex()), static_cast<float>(inFace.faceCoords.x),
-                     static_cast<float>(inFace.faceCoords.y), static_cast<float>(inFace.faceCoords.z)};
-    };
-    TraceOptions options;
-    options.includePath = true;
+    std::vector<Vec2> flat; // unfolded round from: made when a straight guess misses
+    float far = 0.0f;
+    for (const Place &to : targets)
+        far = std::max(far, glm::length(position(to) - position(from)));
 
     for (size_t k = 0; k < targets.size(); k++)
     {
         const Place &to = targets[k];
         const glm::vec3 goal = position(to);
         // A target on top of from (as walk's corner at the origin): no way,
-        // nothing to trace.
+        // nothing to walk.
         if (glm::length(goal - position(from)) <= AIM_CLOSE)
         {
             if (paths)
@@ -439,13 +525,14 @@ void Surface::aim(const Place &from, const std::vector<Place> &targets, std::vec
             continue;
         }
         // Shoots from a guess, re-aiming after each miss; true if it landed.
-        TraceGeodesicResult result;
+        std::vector<Place> path;
         auto shoot = [&](glm::vec3 &way) {
             for (int tries = 0; tries < AIM_TRIES; tries++)
             {
-                const Vector2 v{glm::dot(way, basis0) / scale, glm::dot(way, basis1) / scale};
-                result = traceGeodesic(geometry, start, v, options);
-                const glm::vec3 miss = goal - position(toPlace(result.endPoint));
+                Place end;
+                path.clear();
+                trace(from, way, end, nullptr, &path);
+                const glm::vec3 miss = goal - position(end);
                 if (glm::length(miss) <= AIM_CLOSE * std::max(1.0f, glm::length(way)))
                     return true;
                 way += miss - n * glm::dot(n, miss);
@@ -456,26 +543,75 @@ void Surface::aim(const Place &from, const std::vector<Place> &targets, std::vec
         glm::vec3 way = straight - n * glm::dot(n, straight);
         if (!shoot(way))
         {
-            if (!logMap)
+            if (flat.empty())
+                flat = unfold(from, 2.0f * far + 50.0f);
+            const std::array<int, 3> &t = triangles[to.triangle];
+            const Vec2 guess = flat[t[0]] * to.w0 + flat[t[1]] * to.w1 + flat[t[2]] * to.w2;
+            if (guess.x < 1e29f)
             {
-                if (!mesh->solver)
-                    mesh->solver = std::make_unique<VectorHeatMethodSolver>(geometry);
-                logMap = std::make_unique<VertexData<Vector2>>(
-                    mesh->solver->computeLogMap(start, LogMapStrategy::AffineLocal));
+                way = chartDirection3D(from.triangle, guess);
+                shoot(way);
             }
-            const Vector2 guess =
-                SurfacePoint(mesh->mesh->face(to.triangle), Vector3{to.w0, to.w1, to.w2}).interpolate(*logMap);
-            way = (basis0 * static_cast<float>(guess.x) + basis1 * static_cast<float>(guess.y)) * scale;
-            shoot(way);
         }
         ways[k] = way;
         if (paths)
         {
-            for (const SurfacePoint &p : result.pathPoints)
-                (*paths)[k].push_back(toPlace(p));
+            (*paths)[k] = path;
             (*paths)[k].push_back(to);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// unfold — see the header: from centre's triangle, each neighbour laid
+// beside one already laid across their shared side (Surface::charts' turns
+// and shifts), breadth first, out to reach; each vertex where the first
+// triangle to reach it lays it, in centre's chart with centre at the
+// origin; vertices not reached far off (1e30).
+// ---------------------------------------------------------------------------
+std::vector<Vec2> Surface::unfold(const Place &centre, float reach) const
+{
+    std::vector<Vec2> vertexAt(positions.size(), Vec2{1e30f, 1e30f});
+    struct Laid
+    {
+        int triangle;
+        Turn turn; // its chart into the centre's: turned, then moved by shift
+        Vec2 shift;
+    };
+    const Chart &own = charts[centre.triangle];
+    const Vec2 origin = own.corner[1] * centre.w1 + own.corner[2] * centre.w2;
+    std::vector<Laid> queue = {{centre.triangle, Turn{}, origin * -1.0f}};
+    std::vector<uint8_t> laid(triangles.size(), 0);
+    laid[centre.triangle] = 1;
+    for (size_t head = 0; head < queue.size(); head++)
+    {
+        const Laid u = queue[head];
+        const Chart &chart = charts[u.triangle];
+        auto place = [&](Vec2 q) { return u.turn.apply(q) + u.shift; };
+        bool near = false;
+        for (int k = 0; k < 3; k++)
+        {
+            const Vec2 at = place(chart.corner[k]);
+            Vec2 &v = vertexAt[triangles[u.triangle][k]];
+            if (v.x > 1e29f)
+                v = at;
+            near = near || at.length() <= reach;
+        }
+        if (!near)
+            continue;
+        for (int k = 0; k < 3; k++)
+        {
+            const int n = neighbours[u.triangle][k];
+            if (n < 0 || chart.twin[k] < 0 || laid[n])
+                continue;
+            laid[n] = 1;
+            // n's chart into this one: the side's shift taken off, its turn
+            // (and mirror) undone; then on into the centre's.
+            const Turn back = chart.turn(k).inverse();
+            queue.push_back({n, u.turn.after(back), place(back.apply(chart.shift[k] * -1.0f))});
+        }
+    }
+    return vertexAt;
 }
 
 // The signed area of a 2D triangle, twice over (positive counter-clockwise).
@@ -603,77 +739,19 @@ static std::vector<Vector2> clipToTriangle(std::vector<Vector2> polygon, const s
 }
 
 void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary,
-                         std::vector<std::array<Place, 3>> &out, float area) const
+                         std::vector<std::array<Place, 3>> &out) const
 {
     if (boundary.size() < 3)
         return;
-    ManifoldSurfaceMesh &m = *mesh->mesh;
-    // The chart: the log map round centre (geometry-central's vector heat
-    // method), or the triangles round it unfolded flat into its own (each
-    // neighbour laid beside one already laid, across their shared side:
-    // Surface::charts' turns and shifts), out past the boundary, each
-    // vertex where the first triangle to reach it lays it; the centre at
-    // the origin. See the header for which.
+    // The chart: the triangles round centre unfolded flat into its own
+    // (unfold), out past the boundary.
     const glm::vec3 middle = position(centre);
     float far = 0.0f;
     for (const Place &p : boundary)
         far = std::max(far, glm::length(position(p) - middle));
-    auto unfolded = [&]
-    {
-        std::vector<Vector2> vertexAt(positions.size(), Vector2{1e30, 1e30});
-        struct Laid
-        {
-            int triangle;
-            double c, s, x, y; // its chart into the centre's: turn, then shift
-        };
-        const Chart &own = charts[centre.triangle];
-        const Vec2 origin = own.corner[1] * centre.w1 + own.corner[2] * centre.w2;
-        std::vector<Laid> queue = {{centre.triangle, 1.0, 0.0, -origin.x, -origin.y}};
-        std::vector<uint8_t> laid(triangles.size(), 0);
-        laid[centre.triangle] = 1;
-        const double limit = 2.0 * far + 50.0;
-        for (size_t head = 0; head < queue.size(); head++)
-        {
-            const Laid u = queue[head];
-            const Chart &chart = charts[u.triangle];
-            auto place = [&](Vec2 q) { return Vector2{u.c * q.x - u.s * q.y + u.x, u.s * q.x + u.c * q.y + u.y}; };
-            bool near = false;
-            for (int k = 0; k < 3; k++)
-            {
-                const Vector2 at = place(chart.corner[k]);
-                Vector2 &v = vertexAt[triangles[u.triangle][k]];
-                if (v.x > 1e29)
-                    v = at;
-                near = near || norm(at) <= limit;
-            }
-            if (!near)
-                continue;
-            for (int k = 0; k < 3; k++)
-            {
-                const int n = neighbours[u.triangle][k];
-                if (n < 0 || chart.twin[k] < 0 || laid[n])
-                    continue;
-                laid[n] = 1;
-                // n's chart into this one: the side's turn undone, its
-                // shift taken off first; then on into the centre's.
-                const double c = chart.turnCos[k], sn = chart.turnSin[k];
-                const double bx = -(c * chart.shift[k].x + sn * chart.shift[k].y);
-                const double by = -(-sn * chart.shift[k].x + c * chart.shift[k].y);
-                const Vector2 back = place(Vec2{static_cast<float>(bx), static_cast<float>(by)});
-                queue.push_back({n, u.c * c + u.s * sn, u.s * c - u.c * sn, back.x, back.y});
-            }
-        }
-        return vertexAt;
-    };
-    std::vector<Vector2> vertexAt(positions.size(), Vector2{1e30, 1e30});
-    {
-        if (!mesh->solver)
-            mesh->solver = std::make_unique<VectorHeatMethodSolver>(*mesh->geometry);
-        const VertexData<Vector2> logMap = mesh->solver->computeLogMap(
-            SurfacePoint(m.face(centre.triangle), Vector3{centre.w0, centre.w1, centre.w2}), LogMapStrategy::AffineLocal);
-        for (size_t v = 0; v < positions.size(); v++)
-            vertexAt[v] = logMap[m.vertex(v)];
-    }
+    std::vector<Vector2> vertexAt;
+    for (const Vec2 q : unfold(centre, 2.0f * far + 50.0f))
+        vertexAt.push_back(Vector2{q.x, q.y});
     // The region filled through a chart (each vertex's place in it); false
     // where the boundary crosses itself there (the chart folded it), so the
     // fill is not the region's.
@@ -733,11 +811,7 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
         bool whole = true;
         const std::vector<std::array<Vector2, 3>> pieces = earClip(polygon, whole);
         whole = whole && simplePolygon(polygon);
-        double longest = 0.0;
-        mesh->geometry->requireEdgeLengths();
-        for (geometrycentral::surface::Edge e : m.edges())
-            longest = std::max(longest, mesh->geometry->edgeLengths[e]);
-        reach += 2.0 * longest;
+        reach += 2.0 * longestSide;
         // The way round the triangles go in the chart: the centre's own
         // triangle's (the mesh may be wound either way); one going the other
         // way is folded over there.
@@ -745,8 +819,7 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
         const bool flipped =
             area2(chartOf(own[0]), chartOf(own[1]), chartOf(own[2])) < 0.0;
         // A triangle's area in the chart over its own (Surface::charts'),
-        // the centre's triangle's the measure (the log map is in the mesh's
-        // units, the charts in level units).
+        // the centre's triangle's the measure.
         auto stretch = [&](size_t f) {
             const std::array<int, 3> &t = triangles[f];
             const Chart &c = charts[f];
@@ -767,9 +840,8 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
             return std::make_pair(t, std::array<Vector2, 3>{chartOf(t[0]), chartOf(t[1]), chartOf(t[2])});
         };
         // Within reach, not folded over, and not squashed or swollen to a
-        // quarter or four times its size against the centre's triangle: the
-        // log map lays far triangles squashed to slivers over the region
-        // (filled, they put slivers 25 units past a ruin's wall in wormhole).
+        // quarter or four times its size against the centre's triangle (a
+        // far part of the surface laid over the region as slivers).
         auto usable = [&](size_t f) {
             const std::array<Vector2, 3> clip = inChartOf(f).second;
             const double s = stretch(f);
@@ -837,81 +909,70 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
         }
         return whole;
     };
-    // Its area on the surface (3D).
-    auto areaOf = [&](const std::vector<std::array<Place, 3>> &pieces)
-    {
-        double sum = 0.0;
-        for (const std::array<Place, 3> &t : pieces)
-            sum += 0.5 * glm::length(glm::cross(position(t[1]) - position(t[0]), position(t[2]) - position(t[0])));
-        return sum;
-    };
-    // The log map's fill, or where its boundary crossed itself there or its
-    // area is off, the unfolded one's: the one whose boundary did not cross
-    // itself, else the one nearer the area. (The log map is approximate on
-    // a coarse mesh: a ruin's wall 21 × 2.8 on the hump's flat sheet, cells
-    // ~7 across, folded over in it, its fill a spike past the wall; its
-    // area happened to be right.)
     std::vector<std::array<Place, 3>> fill;
-    const bool logWhole = fillWith(vertexAt, fill);
-    const double logArea = areaOf(fill);
-    if (!logWhole || (area > 0.0f && std::fabs(logArea - area) > 0.1 * area))
-    {
-        std::vector<std::array<Place, 3>> flatFill;
-        const bool flatWhole = fillWith(unfolded(), flatFill);
-        const bool nearer = area > 0.0f && std::fabs(areaOf(flatFill) - area) < std::fabs(logArea - area);
-        if (flatWhole != logWhole ? flatWhole : nearer)
-            fill.swap(flatFill);
-    }
+    fillWith(vertexAt, fill);
     out.insert(out.end(), fill.begin(), fill.end());
 }
 
 // ---------------------------------------------------------------------------
-// findSeams — see the header: each triangle side (a, b) met again the other
-// way round (b, a) by its neighbour, a seam where either end's UV differs
-// between the two.
+// findSeams — see the header: each edge's two triangles (sideTwins), a seam
+// where either end's UV differs between the two.
 // ---------------------------------------------------------------------------
 void Surface::findSeams()
 {
     seams.clear();
     if (uvs.empty())
         return;
-    std::map<std::pair<int, int>, int> sides; // (a, b) → 3 × triangle + corner of a
-    for (size_t t = 0; t < triangles.size(); t++)
-        for (int k = 0; k < 3; k++)
-            sides[{triangles[t][k], triangles[t][(k + 1) % 3]}] = static_cast<int>(3 * t) + k;
     auto differ = [](Vec2 p, Vec2 q) { return std::fabs(p.x - q.x) > 1e-6f || std::fabs(p.y - q.y) > 1e-6f; };
-    for (const auto &[side, corner] : sides)
+    auto uvOf = [&](int t, int vertex) {
+        for (int c = 0; c < 3; c++)
+            if (triangles[t][c] == vertex)
+                return uvs[3 * t + c];
+        return Vec2{0.0f, 0.0f};
+    };
+    for (const auto &[edge, pair] : sideTwins())
     {
-        const auto [a, b] = side;
-        if (a > b)
-            continue; // each edge once, from its (a < b) side
-        const auto twin = sides.find({b, a});
-        if (twin == sides.end())
+        if (pair[1] < 0)
             continue; // an open edge
-        const int t = corner / 3, k = corner % 3, u = twin->second / 3, j = twin->second % 3;
-        // Here a is corner k, b is k + 1; there b is corner j, a is j + 1.
-        if (differ(uvs[3 * t + k], uvs[3 * u + (j + 1) % 3]) || differ(uvs[3 * t + (k + 1) % 3], uvs[3 * u + j]))
-            seams.push_back({a, b});
+        const int t = pair[0] / 3, u = pair[1] / 3;
+        if (differ(uvOf(t, edge.first), uvOf(u, edge.first)) || differ(uvOf(t, edge.second), uvOf(u, edge.second)))
+            seams.push_back({edge.first, edge.second});
     }
 }
 
 // ---------------------------------------------------------------------------
-// findNeighbours — see the header: each triangle side (a, b) met again the
-// other way round (b, a) by the neighbour across it.
+// sideTwins — each edge (its vertices, lower first) and the two triangle
+// sides on it (3 × triangle + side; the second −1 on an open edge).
+// ---------------------------------------------------------------------------
+std::map<std::pair<int, int>, std::array<int, 2>> Surface::sideTwins() const
+{
+    std::map<std::pair<int, int>, std::array<int, 2>> out;
+    for (size_t t = 0; t < triangles.size(); t++)
+        for (int k = 0; k < 3; k++)
+        {
+            const int a = triangles[t][k], b = triangles[t][(k + 1) % 3];
+            const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+            auto found = out.find(key);
+            if (found == out.end())
+                out[key] = {static_cast<int>(3 * t) + k, -1};
+            else
+                found->second[1] = static_cast<int>(3 * t) + k;
+        }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// findNeighbours — see the header: each edge's two triangles each other's
+// neighbour across it.
 // ---------------------------------------------------------------------------
 void Surface::findNeighbours()
 {
     neighbours.assign(triangles.size(), {-1, -1, -1});
-    std::map<std::pair<int, int>, int> sides; // (a, b) → triangle
-    for (size_t t = 0; t < triangles.size(); t++)
-        for (int k = 0; k < 3; k++)
-            sides[{triangles[t][k], triangles[t][(k + 1) % 3]}] = static_cast<int>(t);
-    for (size_t t = 0; t < triangles.size(); t++)
-        for (int k = 0; k < 3; k++)
+    for (const auto &[edge, pair] : sideTwins())
+        if (pair[1] >= 0)
         {
-            const auto twin = sides.find({triangles[t][(k + 1) % 3], triangles[t][k]});
-            if (twin != sides.end())
-                neighbours[t][k] = twin->second;
+            neighbours[pair[0] / 3][pair[0] % 3] = pair[1] / 3;
+            neighbours[pair[1] / 3][pair[1] % 3] = pair[0] / 3;
         }
 }
 
@@ -997,14 +1058,17 @@ bool Surface::placeIn(const Place &place, int triangle, Place &out) const
 // ---------------------------------------------------------------------------
 // buildCharts — see the header. A triangle's chart: x along its corner 0 to
 // 1, y the outward normal crossed with x. Across side k (corners k, k + 1)
-// the neighbour has the same two corners the other way round, at its side
-// twin; the turn and shift put this chart's ends of that side onto the
-// neighbour's (a turn, not a mirror: both charts go round their outward
-// normals the same way).
+// the neighbour has the same two corners at its side twin: the other way
+// round where both triangles are wound alike (a turn: both charts go round
+// their normals the same way), the same way round where they are not (a
+// mirror, then a turn: across a one-sided surface's seam); the turn and
+// shift put this chart's ends of that side onto the neighbour's, so the
+// neighbour lies on the side's other side.
 // ---------------------------------------------------------------------------
 void Surface::buildCharts()
 {
     charts.assign(triangles.size(), {});
+    longestSide = 0.0f;
     for (size_t t = 0; t < triangles.size(); t++)
     {
         const std::array<int, 3> &v = triangles[t];
@@ -1013,6 +1077,7 @@ void Surface::buildCharts()
         const glm::vec3 x = l1 > 0.0f ? e1 / l1 : glm::vec3(1.0f, 0.0f, 0.0f);
         const glm::vec3 y = glm::cross(normal({static_cast<int>(t), 1.0f, 0.0f, 0.0f}), x);
         charts[t].corner = {Vec2{0.0f, 0.0f}, Vec2{l1, 0.0f}, Vec2{glm::dot(e2, x), glm::dot(e2, y)}};
+        longestSide = std::max({longestSide, l1, glm::length(e2), glm::length(e2 - e1)});
     }
     for (size_t t = 0; t < triangles.size(); t++)
         for (int k = 0; k < 3; k++)
@@ -1022,18 +1087,37 @@ void Surface::buildCharts()
             c.turnSin[k] = 0.0f;
             c.shift[k] = {0.0f, 0.0f};
             c.twin[k] = -1;
+            c.mirror[k] = false;
             const int n = neighbours[t][k];
             if (n < 0)
                 continue;
             const int a = triangles[t][k], b = triangles[t][(k + 1) % 3];
             int j = 0;
-            while (j < 3 && !(triangles[n][j] == b && triangles[n][(j + 1) % 3] == a))
-                j++;
+            bool mirror = false;
+            for (; j < 3; j++)
+            {
+                const int p = triangles[n][j], q = triangles[n][(j + 1) % 3];
+                if (p == b && q == a)
+                    break;
+                if (p == a && q == b)
+                {
+                    mirror = true;
+                    break;
+                }
+            }
             if (j == 3)
                 continue;
             c.twin[k] = j;
-            const Vec2 a0 = c.corner[k], a1 = c.corner[(k + 1) % 3];
-            const Vec2 b0 = charts[n].corner[(j + 1) % 3], b1 = charts[n].corner[j]; // the same two corners there
+            c.mirror[k] = mirror;
+            // This chart's ends of the side, mirrored first if so, and the
+            // same two corners in the neighbour's chart.
+            Vec2 a0 = c.corner[k], a1 = c.corner[(k + 1) % 3];
+            if (mirror)
+            {
+                a0.y = -a0.y;
+                a1.y = -a1.y;
+            }
+            const Vec2 b0 = charts[n].corner[mirror ? j : (j + 1) % 3], b1 = charts[n].corner[mirror ? (j + 1) % 3 : j];
             const float turn = std::atan2(b1.y - b0.y, b1.x - b0.x) - std::atan2(a1.y - a0.y, a1.x - a0.x);
             c.turnCos[k] = std::cos(turn);
             c.turnSin[k] = std::sin(turn);

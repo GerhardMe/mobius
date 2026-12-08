@@ -19,7 +19,7 @@ make wasm        # the web build: node mobius-check.js scene.json out.png
 ## Working with the user
 
 - Plan, then one concrete step at a time; a step is done when checked and documented.
-- Ask before adding a dependency (approved: geometry-central with Eigen, GLM, pugixml; Emscripten and Node for the web build).
+- Ask before adding a dependency (approved: GLM, pugixml; Emscripten and Node for the web build; geometry-central with Eigen taken out 2026-12-08).
 - Don't change behaviour silently: a change meant to keep behaviour keeps the timelines.
 - Be plain and brief when reporting.
 

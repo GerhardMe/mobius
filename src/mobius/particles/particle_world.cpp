@@ -40,7 +40,7 @@ int ParticleWorld::addDistance(int a, int b, float compliance)
 int ParticleWorld::addAngle(int i, int j, int k, float compliance, float damping, float limit)
 {
     const Vec2 u = towards(points[j].at, points[i].at), w = towards(points[j].at, points[k].at);
-    const float angle = fastAtan2(cross(u, w), u.dot(w));
+    const float angle = points[j].hand * fastAtan2(cross(u, w), u.dot(w));
     return keep({Kind::Angle, i, j, k, angle, space.flat ? compliance : std::max(compliance, angleFloor), {}, angle,
                  damping, angle, limit});
 }
@@ -64,7 +64,7 @@ int ParticleWorld::addShapeAngle(int shape, Vec2 offset, int j, int k, float com
 {
     const ShapePoint i = placeShapePoint(shapeBodies[shape], offset);
     const Vec2 u = towards(points[j].at, i.at), w = towards(points[j].at, points[k].at);
-    const float angle = fastAtan2(cross(u, w), u.dot(w));
+    const float angle = points[j].hand * fastAtan2(cross(u, w), u.dot(w));
     Constraint c{Kind::ShapeAngle, k, j, shape, angle, space.flat ? compliance : std::max(compliance, angleFloor), i.at,
                  angle, damping, angle, limit};
     c.offset = offset;
@@ -759,7 +759,10 @@ void ParticleWorld::moveParticles(std::vector<Particle> &moved, float h) const
             continue;
         }
         p.velocity = p.velocity * std::exp(-p.drag * h);
-        p.at = go(p.at, p.velocity * h, &p.velocity);
+        bool mirrored = false;
+        p.at = go(p.at, p.velocity * h, &p.velocity, &mirrored);
+        if (mirrored)
+            p.hand = -p.hand;
     }
 }
 
@@ -901,7 +904,12 @@ void ParticleWorld::pullSprings(float h)
 void ParticleWorld::place(Particle &p, Vec2 v) const
 {
     if (v.x != 0.0f || v.y != 0.0f)
-        p.at = go(p.at, v, &p.velocity);
+    {
+        bool mirrored = false;
+        p.at = go(p.at, v, &p.velocity, &mirrored);
+        if (mirrored)
+            p.hand = -p.hand;
+    }
 }
 
 void ParticleWorld::shift(Particle &p, Vec2 v) const
@@ -913,7 +921,10 @@ void ParticleWorld::shift(Particle &p, Vec2 v) const
     const float after = p.velocity.lengthSq(), most = std::max(before, CORRECTION_SPEED * CORRECTION_SPEED);
     if (after > most)
         p.velocity = p.velocity * std::sqrt(most / after);
-    p.at = go(p.at, v, &p.velocity);
+    bool mirrored = false;
+    p.at = go(p.at, v, &p.velocity, &mirrored);
+    if (mirrored)
+        p.hand = -p.hand;
 }
 
 Vec2 ParticleWorld::apartWay(int i, int j)
@@ -957,7 +968,7 @@ void ParticleWorld::solveDistance(Constraint &c, float h)
     const float wa = a.inverseMass, wb = b.inverseMass, alpha = c.compliance / (h * h);
     if (wa + wb + alpha <= 0.0f)
         return;
-    Vec2 turn;
+    Turn turn;
     const bool same = a.at.cell == b.at.cell;
     const Vec2 ab = towards(a.at, b.at, turn, c.link[0]);
     const float length = ab.length();
@@ -990,7 +1001,7 @@ void ParticleWorld::solveDistance(Constraint &c, float h)
 void ParticleWorld::solveAngle(Constraint &c, float h)
 {
     Particle &pi = points[c.a], &pj = points[c.b], &pk = points[c.c];
-    Vec2 toI, toK; // the turns from j's chart into i's and k's
+    Turn toI, toK; // the turns from j's chart into i's and k's
     const bool sameI = pi.at.cell == pj.at.cell, sameK = pk.at.cell == pj.at.cell;
     const Vec2 u = towards(pj.at, pi.at, toI, c.link[0]), w = towards(pj.at, pk.at, toK, c.link[1]);
     const float uu = u.lengthSq(), ww = w.lengthSq();
@@ -998,7 +1009,8 @@ void ParticleWorld::solveAngle(Constraint &c, float h)
         return;
     // Unwrapped: the angle moves far less than a half turn a substep.
     constexpr float PI = static_cast<float>(M_PI);
-    float turn = fastAtan2(cross(u, w), u.dot(w)) - c.last;
+    // (Read through j's hand: the same angle however its chart sees it.)
+    float turn = pj.hand * fastAtan2(cross(u, w), u.dot(w)) - c.last;
     turn -= turn > PI ? 2.0f * PI : turn < -PI ? -2.0f * PI : 0.0f;
     c.last += turn;
     const float error = c.last - c.rest;
@@ -1011,7 +1023,7 @@ void ParticleWorld::solveAngle(Constraint &c, float h)
         c.broken = true;
         anyBroken.store(true, std::memory_order_relaxed);
     }
-    const Vec2 gi = perp(u) * (-1.0f / uu), gk = perp(w) * (1.0f / ww), gj = (gi + gk) * -1.0f;
+    const Vec2 gi = perp(u) * (-pj.hand / uu), gk = perp(w) * (pj.hand / ww), gj = (gi + gk) * -1.0f;
     const float wi = pi.inverseMass, wj = pj.inverseMass, wk = pk.inverseMass;
     const float denominator =
         wi * gi.lengthSq() + wj * gj.lengthSq() + wk * gk.lengthSq() + c.compliance / (h * h);
@@ -1136,7 +1148,7 @@ void ParticleWorld::collideParticles()
             if (d.x * d.x + d.y * d.y + d.z * d.z >= slack * slack)
                 continue;
         }
-        Vec2 turn;
+        Turn turn;
         const Vec2 ab = towards(a.at, b.at, turn);
         const float distance = ab.length();
         if (distance >= reach)

@@ -50,19 +50,18 @@ make wasm           # libmobius-wasm.a and mobius-check.js
 node mobius-check.js tools/data/scenes/hump.json out.png
 ```
 
-The dev shell builds geometry-central and pugixml for the web too
+The dev shell builds pugixml for the web too
 (`flake.nix`). The threads are Web Workers on shared memory, so a page using
 the library must be served cross-origin isolated
 (`Cross-Origin-Opener-Policy: same-origin`,
 `Cross-Origin-Embedder-Policy: require-corp`).
 
-Without Nix you need a C++17 compiler, [geometry-central](https://github.com/nmwsharp/geometry-central)
-(with Eigen), GLM and pugixml.
+Without Nix you need a C++17 compiler, GLM and pugixml.
 
 ## Use
 
 Everything is in namespace `mobius`; add `src/` to the include path and
-link `libmobius.a` (and geometry-central, pugixml, threads). Includes are
+link `libmobius.a` (and pugixml, threads). Includes are
 written from `src/`, under `mobius/` (`#include "mobius/particles/particle_world.hpp"`),
 so they never meet a program's own files of the same names.
 
@@ -93,6 +92,10 @@ alone while the world is paused), the point under the pointer found by
 `Surface::pick` (a ray against the surface); a shape anywhere on it
 (`ParticleWorld::shapeAt` finds which and where, `Grab::startOnShape`
 holds it there).
+
+The surface may be one-sided (a Möbius strip): across its seam charts
+meet mirrored, and what has a hand (an angle join, a shape) is carried
+through the mirror.
 
 `meshBodies` writes the bodies' triangles (as their networks: halos,
 joins, cores; or solid: particles as discs and bands of their size, shapes

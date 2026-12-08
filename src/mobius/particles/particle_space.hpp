@@ -1,5 +1,6 @@
 #pragma once
 #include "mobius/core/space_point.hpp"
+#include "mobius/core/turn.hpp"
 #include "mobius/surface/surface.hpp"
 #include "mobius/surface/walls.hpp"
 #include <glm/vec3.hpp>
@@ -28,9 +29,10 @@ struct NearWall
 // worked out again only when either particle is in another cell, so the
 // solver does not search the surface between two particles every substep.
 // Same: one cell. Side: to across one side of from (to's chart is from's
-// turned by (c, s), then moved by shift: the side's own numbers). Unfolded:
-// a point q of to's chart lies at (c, s) q + shift in from's. Far: neither
-// (the 3D offset, worked out each time).
+// turned (turn: after a mirror across a one-sided surface's seam), then
+// moved by shift: the side's own numbers). Unfolded: a point q of to's
+// chart lies at turn(q) + shift in from's. Far: neither (the 3D offset,
+// worked out each time).
 struct ChartLink
 {
     enum Kind : int32_t
@@ -43,7 +45,7 @@ struct ChartLink
     };
     Kind kind = None;
     int from = -1, to = -1;
-    float c = 1.0f, s = 0.0f;
+    Turn turn;
     Vec2 shift = {0.0f, 0.0f};
 };
 
@@ -58,9 +60,11 @@ struct MeshCell
     std::array<float, 3> turnCos, turnSin;
     std::array<Vec2, 3> shift;
     std::array<int, 3> twin;
+    std::array<bool, 3> mirror;
     std::array<int, 3> neighbours; // across each side; -1 across an open edge
     glm::vec3 origin, x, y;
     float inverseDet;
+    Turn turn(int k) const { return {turnCos[k], turnSin[k], mirror[k]}; }
 };
 
 class ParticleSpace
@@ -75,8 +79,11 @@ public:
 
     // The point reached from `from` going straight along v (a vector in
     // from's chart) for v's length; carry, if given (a vector in from's
-    // chart), is turned into the chart of the point reached.
-    virtual SpacePoint move(SpacePoint from, Vec2 v, Vec2 *carry = nullptr) const = 0;
+    // chart), is turned into the chart of the point reached; mirrored, if
+    // given, flipped where that chart sees things mirrored against from's
+    // (the walk crossed a one-sided surface's seam: what has a hand, a
+    // shape's, an angle's, changes it).
+    virtual SpacePoint move(SpacePoint from, Vec2 v, Vec2 *carry = nullptr, bool *mirrored = nullptr) const = 0;
 
     // The vector from a to b, in a's chart: the way and the distance along
     // the space (b near a: a few particle spacings).
@@ -85,19 +92,21 @@ public:
     // normals blended by where p lies). Here (a space that does not say):
     // the chart's own up.
     virtual glm::vec3 smoothNormal(SpacePoint) const { return {0.0f, 0.0f, 1.0f}; }
-    // The same, and the turn (cos, sin) that takes a vector in a's chart
-    // into b's (what carried does): one question instead of three, for
-    // the solver, which turns each correction into its particle's chart.
-    virtual Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn) const
+    // The same, and the turn that takes a vector in a's chart into b's
+    // (what carried does): one question instead of three, for the solver,
+    // which turns each correction into its particle's chart. Here (a space
+    // that does not say): the turn between the way there and the way back
+    // (never a mirror).
+    virtual Vec2 between(SpacePoint a, SpacePoint b, Turn &turn) const
     {
         const Vec2 ab = between(a, b);
-        turn = {1.0f, 0.0f};
+        turn = {};
         if (a.cell != b.cell)
         {
             const Vec2 back = between(b, a) * -1.0f;
             const float la = ab.length(), lb = back.length();
             if (la >= 1e-6f && lb >= 1e-6f)
-                turn = {ab.dot(back) / (la * lb), (ab.x * back.y - ab.y * back.x) / (la * lb)};
+                turn = Turn::between(ab * (1.0f / la), back * (1.0f / lb), false);
         }
         return ab;
     }
@@ -116,7 +125,7 @@ public:
     // A cell's typical size (level units; 0: none, the flat level): how
     // finely a shape is cut to be drawn (meshBodies).
     virtual float cellSize() const { return 0.0f; }
-    virtual Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &) const
+    virtual Vec2 between(SpacePoint a, SpacePoint b, Turn &turn, const ChartLink &) const
     {
         return between(a, b, turn);
     }
@@ -134,7 +143,12 @@ public:
     {
         if (from.cell == to.cell)
             return v;
-        const Vec2 a = between(from, to), b = between(to, from) * -1.0f;
+        // (The turn between the way there and the way back, as it always
+        // was; where the charts see each other mirrored, the charts' own.)
+        Turn turn;
+        const Vec2 a = between(from, to, turn), b = between(to, from) * -1.0f;
+        if (turn.mirror)
+            return turn.apply(v);
         const float la = a.length(), lb = b.length();
         if (la < 1e-6f || lb < 1e-6f)
             return v;
@@ -171,11 +185,11 @@ class SurfaceParticleSpace final : public ParticleSpace
 public:
     SurfaceParticleSpace(const Surface &surface, const SurfaceWalls &walls);
 
-    SpacePoint move(SpacePoint from, Vec2 v, Vec2 *carry = nullptr) const override;
+    SpacePoint move(SpacePoint from, Vec2 v, Vec2 *carry = nullptr, bool *mirrored = nullptr) const override;
     Vec2 between(SpacePoint a, SpacePoint b) const override;
-    Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn) const override;
+    Vec2 between(SpacePoint a, SpacePoint b, Turn &turn) const override;
     void link(ChartLink &l, int from, int to) const override;
-    Vec2 between(SpacePoint a, SpacePoint b, Vec2 &turn, const ChartLink &l) const override;
+    Vec2 between(SpacePoint a, SpacePoint b, Turn &turn, const ChartLink &l) const override;
     glm::vec3 position(SpacePoint p) const override
     {
         const MeshCell &f = cells[p.cell];
@@ -193,19 +207,20 @@ public:
 
 private:
     // Triangle to's chart laid into from's: a point p of to's lands at
-    // turn(p) + shift. Breadth first across shared sides from `from` (so
+    // turn(p) + shift (found: whether it was reached). Breadth first across shared sides from `from` (so
     // the same each time), kept per pair (per thread: the solver's threads
     // ask at once; for this space only, by its serial); false if `to` is not
     // reached within UNFOLD_MOST triangles.
     struct Unfold
     {
-        float c = 1.0f, s = 0.0f;
+        Turn turn;
         Vec2 shift = {0.0f, 0.0f};
+        bool found = true;
     };
     bool unfold(int from, int to, Unfold &out) const;
     // Between a and b where neither one triangle, a neighbour nor
     // unfolded reaches (across the gap between the wormhole's sheets).
-    Vec2 farBetween(SpacePoint a, SpacePoint b, Vec2 &turn) const;
+    Vec2 farBetween(SpacePoint a, SpacePoint b, Turn &turn) const;
     unsigned serial;
     const SurfaceWalls &walls;
     std::vector<MeshCell> cells;
@@ -213,6 +228,7 @@ private:
     // weighed by their area): smoothNormal's.
     std::vector<std::array<glm::vec3, 3>> cornerNormals;
     float meanEdge; // the mesh's mean edge length (see cellSize)
+    bool oneSided = false; // some side mirrored (a Möbius strip's seam)
     // The cells as walkSurfaceRay asks for a mesh: charts[t], neighbours[t].
     struct Charts
     {

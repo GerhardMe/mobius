@@ -62,16 +62,19 @@ inline float surfaceRayClosest(Vec2 p, Vec2 d, Vec2 a, Vec2 ab, float slack, flo
 // leaves at once by that side (at 0) into the neighbour it heads into,
 // rather than by a side it heads in through. Should no side be found (the
 // point outside its triangle by more than rounding), the walk stops there.
-// Across, the point and direction are turned and moved into the
-// neighbour's chart. The mesh: a Surface, or anything with its charts[t]
-// (corner, turnCos, turnSin, shift, twin) and neighbours[t] (the
-// particles' flat copy, MeshCell): the same steps, the same numbers.
+// Across, the point and direction are turned (after a mirror, across a
+// one-sided surface's seam) and moved into the neighbour's chart; mirrored,
+// if given, flipped at each mirror (whether the chart it ended in sees
+// things mirrored against the one it set off in). The mesh: a Surface, or
+// anything with its charts[t] (corner, turn(k), shift, twin) and
+// neighbours[t] (the particles' flat copy, MeshCell): the same steps, the
+// same numbers.
 // ---------------------------------------------------------------------------
 static constexpr int SURFACE_RAY_MAX_STEPS = 8192; // a ray along a seam of round numbers stops somewhere
 
 template <typename Mesh, typename Visit>
 float walkSurfaceRay(const Mesh &surface, int &triangle, Vec2 &point, Vec2 &direction, float maxDistance,
-                     Visit visit)
+                     Visit visit, bool *mirrored = nullptr)
 {
     float gone = 0.0f;
     int cameIn = -1; // the side it entered this triangle by
@@ -119,9 +122,11 @@ float walkSurfaceRay(const Mesh &surface, int &triangle, Vec2 &point, Vec2 &dire
         // edge.
         if (reach < leave || gone >= maxDistance || next < 0 || chart.twin[side] < 0)
             break;
-        const float c = chart.turnCos[side], s = chart.turnSin[side];
-        point = Vec2{c * point.x - s * point.y, s * point.x + c * point.y} + chart.shift[side];
-        direction = Vec2{c * direction.x - s * direction.y, s * direction.x + c * direction.y};
+        const Turn turn = chart.turn(side);
+        point = turn.apply(point) + chart.shift[side];
+        direction = turn.apply(direction);
+        if (mirrored && turn.mirror)
+            *mirrored = !*mirrored;
         cameIn = chart.twin[side];
         triangle = next;
     }

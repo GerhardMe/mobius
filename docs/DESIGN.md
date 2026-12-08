@@ -17,8 +17,10 @@ A surface is a triangle mesh (OBJ; `Surface::load`, scaled to level units).
   `twin`), so the neighbour can be laid flat beside it.
 - **A point** on the surface is a `SpacePoint` `{cell, p}`: a triangle and a
   point in its chart.
-- **geometry-central** does the heavy geometry: loading, geodesic tracing
-  (`Surface::trace`, `walk`, `aim`), the log map in `fillRegion`.
+- **All of it is Mobius's own** (geometry-central, with Eigen, did the
+  reading, the geodesic tracing and the log map until 2026-12-08): the OBJ
+  read and checked manifold by `Surface::load`, walks by the surface ray
+  below, `aim` by shooting, `fillRegion` by unfolding.
 - **A surface ray** (`surface/surface_ray.hpp`, `walkSurfaceRay`) runs
   straight across a triangle in its chart, leaves by the side it heads out
   through, and is turned and shifted into the next chart: it follows a
@@ -31,6 +33,33 @@ A surface is a triangle mesh (OBJ; `Surface::load`, scaled to level units).
   map frame: `Surface::frame` lays the world's +x onto the triangle (its
   +z where the triangle faces along x) and `direction` gives none (it read
   past its arrays, and bodies dropped there were laid out along zero).
+
+## One-sided surfaces (a Möbius strip)
+
+- **A mirror across a side:** where two triangles run their shared edge the
+  same way round (their windings disagree, as along a Möbius strip's seam
+  they must), the carry from one chart into the other is a mirror then a
+  turn (`Surface::Chart::mirror`, `Turn`: apply, undo, after, inverse).
+  Neighbours are found by the edge either way round. Everything that
+  carries a vector between charts uses `Turn`: the ray walker (which also
+  says whether it crossed an odd number of mirrors), the particle space's
+  move, between, unfold, link and wallsNear, the engine's contacts and
+  joins. On a two-sided surface no side is mirrored and every number is as
+  it was (tools/compare.sh: the same to the bit).
+- **Hands:** what is measured with a handedness flips its hand where its
+  chart sees things mirrored against the one it began in: a particle's
+  `hand` (an angle join reads its angle through its middle particle's
+  hand, so a joint crossing the seam keeps its shape) and a shape's
+  `hand` and spin (`carryAlong`). A shape's corner in a chart facing away
+  from its middle's is placed through a mirror (`placeShapePoint`: the
+  two charts' normals compared).
+- **Normals:** a vertex's normal sums its fan's triangles with signs walked
+  across the fan (flipped at a mirror), given back in each triangle's own
+  sense; a drawn band keeps its normal on one side along its path
+  (`meshBodies`), or its sides swap at the seam.
+- `farBetween` (no unfolding reaches) mirrors only on a one-sided
+  surface: a two-sided one's far parts may face apart (the wormhole's
+  sheets) and mirror nothing.
 
 ## Walls
 
@@ -368,8 +397,8 @@ keeps its triangles (to outline it when selected, to freeze it).
   triangle (painted by the host).
 - A hollow loop (its solid outside it) is not filled: round a wormhole's
   throat a loop encloses no one side.
-- Laying is slow (the log map: ~23 s for the wormhole scene's nine
-  objects), so it is cached on disk by a hash of all its inputs: the
+- Laying was slow (the log map: ~23 s for the wormhole scene's nine
+  objects; by unfolding 16 ms), and is cached on disk by a hash of all its inputs: the
   scene's text of what is laid (surface, scale, map, objects, frozen shape
   bodies; not its other bodies, so editing them keeps the file), the mesh
   and the drawings; raise `LAYING_VERSION` in `laid_cache.cpp` whenever
@@ -377,19 +406,17 @@ keeps its triangles (to outline it when selected, to freeze it).
   hash of the turned points differed between the native build (which lays
   the demo's files) and the web's (its maths library rounds otherwise), and
   the browser laid every object again (the ruins, ~70 s).
-- **`fillRegion`** fills with the log map, measures the fill on the surface
-  against the loop's drawn area, and where it is off by more than a tenth,
-  or the loop crosses itself in the chart, fills again by unfolding the
-  triangles and keeps the one whose loop does not cross itself, else the
-  nearer. Why both:
-  - the log map folds loops on meshes of long thin triangles (the hump's
-    rings: a wall of area 314 laid out as 3.8), and is approximate on a
-    coarse mesh even on flat ground (a thin wall folded over, its area
-    right, so the area alone missed it);
-  - unfolding is exact there but underfills on strongly curved meshes (the
-    cow).
+- **`fillRegion`** fills by unfolding the triangles round the loop's
+  centre flat (each beside its neighbour): exact on a developable patch,
+  a little under on a strongly curved one (the cow), where the log map it
+  used besides (until 2026-12-08) was right; but the log map folded loops
+  on meshes of long thin triangles (the hump's rings: a wall of area 314
+  laid out as 3.8) and was approximate on a coarse mesh even on flat
+  ground. Unfolding alone gave the wormhole scene's fills to within 0.1%
+  of drawn, as both together had.
 - Triangles a quarter or four times their size in the chart (against the
-  centre's) are not filled: the log map squashes far ones to slivers.
+  centre's) are not filled: a far part of the surface laid over the
+  region as slivers.
 - Before ear clipping, a loop's points on straight runs and doubled points
   are dropped (they made corners of no area, and clipping found no ear).
 
@@ -459,9 +486,10 @@ SVG file: not on the world, the spacing, the placing or a mirrored frame
   bent aside (30–50 units over 300) as geodesics are, its strain under 1%.
   A nearly rigid lattice pushed into a wormhole's throat is turned back at
   the rim; a softer one (2e-4 / 2e-2) bends and goes through.
-- **Mesh quality matters to the heat method:** long blunt triangles (over
-  120°) warp its log map, and so a laid fill (`hump.obj` until its cells
-  were split along their shorter diagonals; `tools/gen_surfaces.py`).
+- **Mesh quality mattered to the heat method** (the log map, until
+  2026-12-08): long blunt triangles (over 120°) warped it, and so a laid
+  fill (`hump.obj` until its cells were split along their shorter
+  diagonals; `tools/gen_surfaces.py`).
 - **Laying a flat drawing** is exact on flat ground (under 0.05%) and 1–3%
   off over the hump and round the throat (it grows with the distance from
   the anchor); one running off an open edge is cut there.

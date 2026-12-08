@@ -1,0 +1,12 @@
+{
+  "surface": "mobius.obj",
+  "scale": 800,
+  "duration": 50,
+  "moments": [0, 12, 25, 37, 50],
+  "bodies": [
+    { "name": "lattice", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "at": [288, 0, 0], "towards": [0, 0, 1], "speed": 40, "material": "soft", "strength": "unbreakable" },
+    { "name": "square", "shape": "square", "size": 24, "structure": "shape",
+      "at": [-288, 0, 0], "towards": [0, 0, -1], "speed": 40, "material": "rigid" }
+  ]
+}
