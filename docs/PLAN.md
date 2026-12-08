@@ -13,6 +13,11 @@ Not to be worked on until there is a reason.
 - **A shape too big for the curve under it** (its corners' distances drift
   far from the drawn ones): stop it as at a wall, or break it; to decide
   with the user when a real scene meets it.
+- **"fitted" gains energy at rest** (the demo's starfish, one star outline
+  at scale 0.3, spacing 0.7–1, soft: 2 to 24 units/s after 6 s at rest,
+  more with lighter particles; "triangle" and "irregular" still): its
+  outline points and lattice joined by Delaunay leave something that
+  fights (slivers?). To look into when a scene needs fitted.
 - **Many cheap particles** (Displaced's fog, today its own): a kind of
   their own, pushed by bodies, not meeting each other.
 - **Speed:** the shapes are tested against every particle and shape each
