@@ -22,7 +22,16 @@ Not to be worked on until there is a reason.
   their own, pushed by bodies, not meeting each other.
 - **Speed:** the shapes are tested against every particle and shape each
   step (fine for tens of them; a grid for thousands); a fast path on flat
-  patches; the physics on a worker in the browser.
+  patches; the physics on a worker in the browser. The demo's drift (906
+  particles on the wormhole) takes 35 ms a frame natively, so it runs at
+  about a third of real time in the browser (2026-12-09, gprof): the
+  angles' solve 27%, each correction's walk along the surface (`shift`,
+  `move`) ~49%, `between` 10%. Ideas, each a step of its own checked against
+  every scene (all change the timelines): a particle walked along the
+  surface once a substep, its corrections added up first, not after
+  each (the walk is half the time); fewer substeps (cost goes with them;
+  32 is what keeps rigid bodies rigid: DESIGN.md, The step); the physics
+  on a worker in the browser (the drawing no longer waits on it).
 
 ## Done 2026-12-09: solids, 3D things through the surface
 
