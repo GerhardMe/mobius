@@ -90,6 +90,32 @@ void drawMoment(std::vector<uint8_t> &rgba, int width, int column, const Particl
                 line(space.position({static_cast<int>(t), a}), space.position({static_cast<int>(t), b}), 150, 150, 150);
             }
     }
+    // The solids' cross-sections (green): on each triangle the edge where
+    // the solid's distance at its corners changes sign, between where it
+    // crosses the triangle's sides.
+    const auto *surface = dynamic_cast<const SurfaceParticleSpace *>(&space);
+    for (const ParticleWorld::Solid &solid : world.solids)
+        for (size_t t = 0; surface && t < surface->mesh().size(); t++)
+        {
+            const MeshCell &c = surface->mesh()[t];
+            glm::vec3 at[3], way;
+            float d[3];
+            for (int k = 0; k < 3; k++)
+            {
+                at[k] = space.position({static_cast<int>(t), c.corner[k]});
+                d[k] = solid.distance(at[k], way);
+            }
+            glm::vec3 cuts[2];
+            int n = 0;
+            for (int k = 0; k < 3; k++)
+            {
+                const int j = (k + 1) % 3;
+                if ((d[k] < 0.0f) != (d[j] < 0.0f) && n < 2)
+                    cuts[n++] = at[k] + (at[j] - at[k]) * (d[k] / (d[k] - d[j]));
+            }
+            if (n == 2)
+                line(cuts[0], cuts[1], 120, 230, 120);
+        }
     for (size_t k = 0; k < outlines.size(); k++)
         if (!world.shapes()[k].gone)
             for (const auto &loop : outlines[k])
@@ -139,6 +165,11 @@ bool runCheck(const std::string &scenePath, const std::string &surfacesDir, cons
             if (world.brokenCount() > 0) // only once something broke: other timelines as they were
                 printf("  broken %d", world.brokenCount());
             printf("\n");
+            for (size_t k = 0; k < world.solids.size(); k++)
+            {
+                const glm::vec3 m = world.solids[k].where();
+                printf("    %-20s middle (%7.1f %7.1f %7.1f)  solid\n", scene.solidNames[k].c_str(), m.x, m.y, m.z);
+            }
             for (size_t b = 0; b < bodies.size(); b++)
             {
                 if (bodies[b].shape >= 0)

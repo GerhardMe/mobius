@@ -1,6 +1,7 @@
 #pragma once
 #include "mobius/particles/particle_space.hpp"
 #include "mobius/core/thread_pool.hpp"
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -340,9 +341,9 @@ public:
     void stopBody(int body);
     // One step of dt with only `body` moving: every other particle held
     // still for it (its mass taken away, as a fixed particle's, and its
-    // velocity kept aside and put back after), so the body still meets the
-    // walls and the others while time stands for them (a body dragged while
-    // the world is paused).
+    // velocity kept aside and put back after; the solids too), so the body
+    // still meets the walls, the solids and the others while time stands
+    // for them (a body dragged while the world is paused).
     void stepAlone(int body, float dt) { stepAlone(std::vector<int>{body}, dt); }
     // The same with several bodies moving (a jointed body's parts).
     void stepAlone(const std::vector<int> &bodies, float dt);
@@ -381,6 +382,53 @@ public:
         Vec2 velocityA, velocityB;
     };
     std::vector<Obstacle> obstacles;
+
+    // Solids: 3D things moving through the surface (docs/DESIGN.md,
+    // Solids), met where they cut it. Each is a box rounded by `radius` (a
+    // sphere: half all 0; a capsule: one of them its half length), or a
+    // diamond (an octahedron, its tips `half` out along its axes), its
+    // middle and turn in 3D (level units), moved by the world each substep
+    // at its velocity (units/s) and spin (rad/s about its middle, a turn's
+    // axis times its rate), and never pushed back: frozen in its motion.
+    // What the surface meets is its cross-section, which changes as it
+    // goes through (a sphere sinking through: a disc growing, then
+    // shrinking). A particle or a shape's corner meets it as it meets the
+    // walls (WALLS in its mask): pushed out of the cross-section along the
+    // surface, as fast at least as its edge moves there, its slide along
+    // it slowed by friction. A host moves one by setting its middle, turn,
+    // velocity and spin at any time.
+    struct Solid
+    {
+        enum class Form : int32_t
+        {
+            Box,
+            Diamond
+        };
+        Form form = Form::Box;
+        glm::vec3 middle = glm::vec3(0.0f);
+        glm::quat turn = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        glm::vec3 half = glm::vec3(0.0f);
+        float radius = 1.0f;
+        glm::vec3 velocity = glm::vec3(0.0f), spin = glm::vec3(0.0f);
+        // A swing besides: back and forth along `swing`, at most that far
+        // either way of its middle, once each `period` seconds (0: none),
+        // by its own clock (seconds; through the middle at 0). Where it
+        // lies now: its middle and the swing's offset (where()), worked out
+        // from the clock each time, not added up (a bob's many small steps
+        // added to its middle drifted 0.4 units in 30 s).
+        glm::vec3 swing = glm::vec3(0.0f);
+        float period = 0.0f;
+        double time = 0.0;
+        glm::vec3 where() const;
+        // How far a 3D point lies outside it (inside: below 0), and the
+        // way that grows fastest there (a unit vector).
+        float distance(glm::vec3 at, glm::vec3 &way) const;
+        // Its velocity at a 3D point (moving, swinging and turning).
+        glm::vec3 velocityAt(glm::vec3 at) const;
+        // The farthest any point of it lies from its middle.
+        float extent() const;
+    };
+    std::vector<Solid> solids;
 
     // Calls f(a, b) for each distance constraint's particles (to draw them).
     template <typename F>
@@ -715,6 +763,20 @@ private:
     // Particles pushed off the obstacles, as they are `ahead` seconds
     // before the end of the step.
     void collideObstacles(float ahead);
+    // The solids (see above): moved over a substep of h seconds; the
+    // particles and shapes that may meet each within the step (found with
+    // the pairs: their 3D distances within its extent and their reaches);
+    // each particle, and each shape's corners and sides, pushed out.
+    void moveSolids(float h);
+    std::vector<std::pair<int, int>> solidParticles, solidShapes;
+    void gatherSolids(float stepTime);
+    void collideSolids();
+    void collideSolidShape(int solid, int shape);
+    // The push a point within reach of a solid's cross-section needs
+    // (none: false): its way out (a unit vector in at's chart), how far,
+    // and how fast the cross-section's edge moves out along that way.
+    bool solidPush(const Solid &solid, SpacePoint at, glm::vec3 position, float reach, Vec2 &out, float &push,
+                   float &edgeSpeed) const;
     void bounce();
 };
 

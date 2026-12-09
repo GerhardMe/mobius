@@ -133,6 +133,16 @@ public:
     // Where a point is in 3D (level units), to find quickly which particles
     // may touch.
     virtual glm::vec3 position(SpacePoint p) const = 0;
+    // A 3D vector as p's chart sees it: its part along the surface there,
+    // in the chart's terms (a solid's way out, its velocity). Here (a space
+    // that does not say): along the chart's axes as position lays them.
+    virtual Vec2 inChart(SpacePoint p, glm::vec3 v) const
+    {
+        const glm::vec3 o = position(p);
+        const glm::vec3 x = position({p.cell, p.p + Vec2{1.0f, 0.0f}}) - o;
+        const glm::vec3 y = position({p.cell, p.p + Vec2{0.0f, 1.0f}}) - o;
+        return {v.x * x.x + v.y * x.y + v.z * x.z, v.x * y.x + v.y * y.y + v.z * y.z};
+    }
 
     // The walls within reach of p, as segments in p's chart (appended).
     virtual void wallsNear(SpacePoint p, float reach, std::vector<NearWall> &out) const = 0;
@@ -194,6 +204,11 @@ public:
     {
         const MeshCell &f = cells[p.cell];
         return f.origin + f.x * p.p.x + f.y * p.p.y;
+    }
+    Vec2 inChart(SpacePoint p, glm::vec3 v) const override
+    {
+        const MeshCell &f = cells[p.cell];
+        return {v.x * f.x.x + v.y * f.x.y + v.z * f.x.z, v.x * f.y.x + v.y * f.y.y + v.z * f.y.z};
     }
     // The mesh as the particles hold it (see MeshCell), and the walls.
     const std::vector<MeshCell> &mesh() const { return cells; }

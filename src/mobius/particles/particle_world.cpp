@@ -347,6 +347,8 @@ void ParticleWorld::step(float dt)
     for (int s = 0; s < steps; s++)
     {
         gatherNearby(h * static_cast<float>(substeps));
+        if (!solids.empty())
+            gatherSolids(h * static_cast<float>(substeps));
         markStacked();
         for (int i = 0; i < substeps; i++)
             substep(h, h * static_cast<float>((steps - s) * substeps - i - 1));
@@ -482,7 +484,20 @@ void ParticleWorld::stepAlone(const std::vector<int> &bodies, float dt)
         if (std::find(bodies.begin(), bodies.end(), s.body) == bodies.end())
             s.inverseMass = s.inverseInertia = 0.0f;
     }
+    // The solids held where they are (still met), and set going again.
+    std::vector<Solid> going = solids;
+    for (Solid &s : solids)
+    {
+        s.velocity = s.spin = glm::vec3(0.0f);
+        s.period = 0.0f;
+    }
     step(dt);
+    for (size_t k = 0; k < solids.size() && k < going.size(); k++)
+    {
+        solids[k].velocity = going[k].velocity;
+        solids[k].spin = going[k].spin;
+        solids[k].period = going[k].period;
+    }
     setMotion(letGo);
     for (size_t k = 0; k < shapeBodies.size(); k++)
         if (std::find(bodies.begin(), bodies.end(), shapeBodies[k].body) == bodies.end())
@@ -696,8 +711,8 @@ bool ParticleWorld::meet(int i, int j) const
 // ---------------------------------------------------------------------------
 // substep — one substep of h seconds (see the header): drag and motion, the
 // constraints once each, the contacts (their corrections changing the
-// velocities as they go: shift), then the walls' bounce; the shapes moved
-// with the particles, their contacts after the particles'.
+// velocities as they go: shift), then the walls' bounce; the shapes and
+// solids moved with the particles, their contacts after the particles'.
 // ---------------------------------------------------------------------------
 void ParticleWorld::substep(float h, float ahead)
 {
@@ -706,6 +721,8 @@ void ParticleWorld::substep(float h, float ahead)
     moveParticles(points, h);
     if (!shapeBodies.empty())
         moveShapes(h);
+    if (!solids.empty())
+        moveSolids(h);
     solveAll(h);
     if (anyBroken.load(std::memory_order_relaxed))
         breakApart();
@@ -717,6 +734,8 @@ void ParticleWorld::substep(float h, float ahead)
     collideParticles();
     if (!shapeBodies.empty())
         collideShapes();
+    if (!solids.empty())
+        collideSolids();
     if (!obstacles.empty() && space.flat)
         collideObstacles(ahead);
     bounce();

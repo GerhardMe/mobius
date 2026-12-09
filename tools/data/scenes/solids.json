@@ -1,0 +1,27 @@
+{
+  "surface": "plane.obj",
+  "scale": 400.0,
+  "duration": 6,
+  "moments": [0, 1, 2, 3, 4, 6],
+  "solids": [
+    { "name": "ball sinking", "shape": "sphere", "radius": 40, "at": [100, 50, -100], "velocity": [0, -25, 0] },
+    { "name": "rod sweeping", "shape": "capsule", "length": 120, "radius": 8, "at": [340, 4, -300],
+      "turn": [0, 1.5708, 0], "velocity": [-30, 0, 0] },
+    { "name": "diamond turning", "shape": "diamond", "size": [60, 90, 60], "at": [100, 0, -300], "spin": [0.8, 0, 0.5] },
+    { "name": "ball still", "shape": "sphere", "radius": 20, "at": [230, 10, -100] },
+    { "name": "diamond bobbing", "shape": "diamond", "size": [50, 80, 50], "at": [320, -20, -200],
+      "swing": [0, 40, 0], "period": 6 }
+  ],
+  "bodies": [
+    { "name": "over the ball", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "at": [88, 0, -112], "towards": [1, 0, 0], "material": "rigid" },
+    { "name": "before the rod", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "at": [240, 0, -312], "towards": [1, 0, 0], "material": "soft" },
+    { "name": "by the diamond", "shape": "square", "size": 30, "structure": "shape",
+      "at": [150, 0, -300], "towards": [1, 0, 0] },
+    { "name": "square at ball", "shape": "square", "size": 30, "structure": "shape",
+      "at": [320, 0, -100], "towards": [-1, 0, 0], "speed": 30 },
+    { "name": "by the bobbing", "shape": "lattice", "columns": 5, "rows": 5, "spacing": 4,
+      "at": [348, 0, -200], "towards": [1, 0, 0], "material": "soft" }
+  ]
+}
