@@ -22,7 +22,7 @@ map maker built on it), which came out of the game Displaced.
 | `src/mobius/mobius.hpp` | the front: one include for what a program needs |
 | `src/mobius/core/` | small shared things: 2D vectors, a thread pool, a JSON reader |
 | `src/mobius/surface/` | the mesh as a surface: a flat chart per triangle, geodesic rays, picking (a ray against it), walls |
-| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes, rigid shapes (`Shape`: a pose, its corners walked from its middle), `Grab` (a body held by a pointer), joints between particles and shapes, jointed bodies (`JointedBody`: a rigid shape and soft limbs from an SVG; `bendLimb`, `holdLimbTip`; how they are numbered: `docs/DESIGN.md`) |
+| `src/mobius/particles/` | the engine: `ParticleWorld` (XPBD, contacts, breaking), `SurfaceParticleSpace`, body shapes, rigid shapes (`Shape`: a pose, its corners walked from its middle), `Grab` (a body held by a pointer), solids (`Solid`: 3D things moving through the surface, met where they cut it), joints between particles and shapes, jointed bodies (`JointedBody`: a rigid shape and soft limbs from an SVG; `bendLimb`, `holdLimbTip`; how they are numbered: `docs/DESIGN.md`) |
 | `src/mobius/shapes/` | SVG drawings laid onto the surface as bodies or walls (cached in `.cache/`) |
 | `src/mobius/scene/` | scene files (JSON): a surface and bodies on it |
 | `src/mobius/draw/` | the bodies as triangles for a host to draw (`meshBodies`, `BodyLook`) |
@@ -92,6 +92,12 @@ alone while the world is paused), the point under the pointer found by
 `Surface::pick` (a ray against the surface); a shape anywhere on it
 (`ParticleWorld::shapeAt` finds which and where, `Grab::startOnShape`
 holds it there).
+
+Solids (`ParticleWorld::solids`; a scene's `"solids"`) are 3D things
+moving through the surface (a sphere, a box, a capsule, a diamond), moved
+by the world at their velocity, swing and spin and pushed by nothing: the
+bodies meet their cross-section with the surface, which changes as they
+go through. A host draws them itself, in 3D.
 
 The surface may be one-sided (a Möbius strip): across its seam charts
 meet mirrored, and what has a hand (an angle join, a shape) is carried

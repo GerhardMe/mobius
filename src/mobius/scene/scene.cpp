@@ -100,6 +100,42 @@ bool Scene::loadText(const std::string &text, const std::string &path, const std
         bodies.push_back(spec);
         bodyTexts.push_back(b);
     }
+    solidsText.clear();
+    solids.clear();
+    solidNames.clear();
+    for (const std::string &o : json::getObjectArray(text, "solids"))
+    {
+        solidsText += (solidsText.empty() ? "" : ",\n    ") + o;
+        const std::string shape = json::getString(o, "shape", "sphere");
+        ParticleWorld::Solid solid;
+        if (shape == "box" || shape == "diamond")
+        {
+            solid.form = shape == "box" ? ParticleWorld::Solid::Form::Box : ParticleWorld::Solid::Form::Diamond;
+            solid.half = 0.5f * vec3(json::getNumbers(o, "size"), glm::vec3(20.0f));
+            solid.radius = json::getFloat(o, "radius", 0.0f);
+        }
+        else
+        {
+            if (shape == "capsule")
+                solid.half.x = 0.5f * json::getFloat(o, "length", 40.0f);
+            else if (shape != "sphere")
+            {
+                fprintf(stderr, "A solid is a \"sphere\", a \"box\", a \"diamond\" or a \"capsule\", not \"%s\"\n", shape.c_str());
+                return false;
+            }
+            solid.radius = json::getFloat(o, "radius", 10.0f);
+        }
+        solid.middle = vec3(json::getNumbers(o, "at"), solid.middle);
+        const glm::vec3 turn = vec3(json::getNumbers(o, "turn"), glm::vec3(0.0f));
+        if (glm::length(turn) > 0.0f)
+            solid.turn = glm::angleAxis(glm::length(turn), glm::normalize(turn));
+        solid.velocity = vec3(json::getNumbers(o, "velocity"), solid.velocity);
+        solid.spin = vec3(json::getNumbers(o, "spin"), solid.spin);
+        solid.swing = vec3(json::getNumbers(o, "swing"), solid.swing);
+        solid.period = json::getFloat(o, "period", 0.0f);
+        solids.push_back(solid);
+        solidNames.push_back(json::getString(o, "name", "solid"));
+    }
     if (surfaceFile.empty() || !surface.load(surfacesDir + "/" + surfaceFile, scale))
     {
         fprintf(stderr, "Cannot load the surface %s\n", surfaceFile.c_str());
@@ -373,6 +409,8 @@ std::string Scene::save(const ParticleWorld &world, const Made &made, int &broke
     out += "],\n";
     if (!objectsText.empty())
         out += "  \"objects\": [\n    " + objectsText + "\n  ],\n";
+    if (!solidsText.empty())
+        out += "  \"solids\": [\n    " + solidsText + "\n  ],\n";
     out += "  \"bodies\": [";
     bool first = true;
     auto body = [&](const BodySpec &spec, bool frozenShape) {
@@ -583,6 +621,7 @@ Scene::Made Scene::populate(ParticleWorld &world) const
     Made out;
     for (const BodySpec &spec : bodies)
         addTo(world, std::make_shared<const BodySpec>(spec), out);
+    world.solids = solids;
     return out;
 }
 

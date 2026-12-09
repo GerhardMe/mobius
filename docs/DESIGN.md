@@ -196,6 +196,57 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`):
 - A circle stays one particle as large as it (uniform: nothing turns to
   show).
 
+### Solids (`particles/particle_world_solids.cpp`)
+
+3D things moving through the surface (`ParticleWorld::Solid`), asked for
+2026-12-09: a box rounded by a radius (a sphere, a capsule), or a diamond
+(an octahedron), its middle and turn in 3D, moved by the world each
+substep by its velocity, swing (back and forth along a vector once a
+period: where it lies, `where()`, worked out from its clock each time;
+its many small steps added to its middle drifted a bob 0.4 units in
+30 s) and spin,
+and pushed back by nothing: frozen in its motion. What the bodies meet
+is its cross-section with the surface, which changes as it goes (a ball
+sinking through: a disc growing, then shrinking; a turning diamond: a
+square, a hexagon, a triangle).
+
+- **The edge from the distance field.** At a point the solid's distance
+  d and its way out (3D) laid into the chart (`ParticleSpace::inChart`), g:
+  along the surface the distance grows at |g| a unit, so the edge lies
+  d / |g| away and a point of radius r overlaps it by r − d / |g|; at a
+  fixed point d changes at −(way · v), so the edge moves out at
+  (way · v) / |g|. Exact for a flat face cut at an angle, to first order
+  elsewhere (corrected each substep). The diamond's distance is the
+  plane of its face's, not true past its edges (less), but true where the
+  surface cuts it, which is all that is asked.
+- **|g| at least 0.05:** where the solid's side lies along the surface (a
+  box's face sinking flat through it) there is no way out locally; a
+  point there is pushed out the way from the solid's middle, at most
+  twenty times its depth a substep.
+- **A particle** (that meets the walls) is pushed out (`place`), its speed
+  out at least the edge's (no bounce: shoved, as by a wall that moves),
+  its slide against the solid's own motion slowed by friction. **A
+  shape's** corners likewise, through the push at a point (as at a wall),
+  and each side at its deepest point in the solid: the side a chord
+  between its corners in 3D, the distance along it having one least (a
+  solid is convex), found by thirds.
+- Candidates once a step by 3D distance (the solid's extent, its travel
+  and the thing's reach), as the shapes'. No solid, no cost: every other
+  scene's timeline the same to the bit.
+- Checked (`solids.json`, `solids-hump.json`): a square slid into a still
+  ball's disc stops with its side on the edge (262.3 = 230 + 17.3 + 15)
+  and stays; a shape shoved by a rod rides at its 30 units/s exactly; a
+  lattice beside a bobbing diamond is shoved at 25, the edge's speed (the
+  bob's 42 times the faces' slope, 25/40), whole. An elastic body struck
+  leaves faster than the solid (a rigid lattice hit by the rod at 30:
+  55), as a body struck by a moving wall does. A disc appearing under a
+  body (a ball's first touch) opens at nearly any speed: its edge's
+  speed is capped at `CORRECTION_SPEED`, and a lattice right over it is
+  torn.
+- A host draws a solid itself, in 3D (it is not the surface's): the
+  demo as lit faces depth-tested against the surface, so it is seen
+  cutting through it; mobius-check draws its cross-section's outline.
+
 ### Stacked particles
 
 A body laid on itself (every particle at one point, as a creature placed

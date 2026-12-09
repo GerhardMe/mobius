@@ -71,6 +71,20 @@ namespace mobius
 // no body but walls in its drawing, laid as "objects" are (LaidShapes;
 // laidBodies keeps it to be saved): the static scenery, from the same
 // drawing.
+// "solids": 3D things moving through the surface (ParticleWorld::Solid),
+// in level units, each
+//   { "name": "ball", "shape": "sphere", "radius": 20, "at": [x, y, z],
+//     "velocity": [vx, vy, vz] }
+//   { "name": "crate", "shape": "box", "size": [40, 20, 60], "radius": 1,
+//     "at": [x, y, z], "turn": [ax, ay, az], "spin": [sx, sy, sz] }
+//   { "name": "rod", "shape": "capsule", "length": 60, "radius": 6, ... }
+//   { "name": "gem", "shape": "diamond", "size": [40, 80, 40], ... }
+// (a box's size across each of its axes, tip to tip a diamond's, rounded
+// by radius (default 0); a
+// capsule's length between its ends' middles, along its own x; turn and
+// spin a turn's axis times its angle (radians) or rate (rad/s); "swing":
+// [x, y, z] and "period": s, back and forth that far either way); put in a
+// world by populate, saved as written.
 // duration and moments: how long the checks run it (s), and when they draw
 // it.
 // ---------------------------------------------------------------------------
@@ -143,6 +157,9 @@ struct Scene
     float duration = 8.0f;
     std::vector<float> moments = {0.0f, 1.5f, 3.0f, 4.5f, 6.0f, 8.0f};
     std::vector<BodySpec> bodies;
+    std::vector<ParticleWorld::Solid> solids;
+    std::vector<std::string> solidNames;
+    std::string solidsText; // the scene file's "solids", as written (saved as they were)
 
     Surface surface;
     SurfaceWalls walls;
@@ -224,7 +241,7 @@ struct Scene
     // strength says); its particles. A drawing with spines is a jointed body
     // (JointedBody, into jointed if given; its rigid parts' particles
     // returned, the limbs their own bodies, at rest). populate: all of them,
-    // in order.
+    // in order, and the solids.
     ParticleBody add(ParticleWorld &world, const BodySpec &spec, std::shared_ptr<const JointedBody> *jointed = nullptr) const;
     Made populate(ParticleWorld &world) const;
     // Adds a body as add does, kept in made with its spec.

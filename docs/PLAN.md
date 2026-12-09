@@ -1,6 +1,6 @@
 # Plan
 
-Nothing is open (2026-12-08). The engine has what it was meant to: fixed
+Nothing is open (2026-12-09). The engine has what it was meant to: fixed
 walls laid from drawings, soft and breakable bodies of particles, and rigid
 shapes (a pose; a circle is one big particle), on the CPU, natively and on
 the web, on any manifold triangle mesh, one-sided ones too. How it works: `docs/DESIGN.md`. The plan as it was, every step
@@ -23,6 +23,23 @@ Not to be worked on until there is a reason.
 - **Speed:** the shapes are tested against every particle and shape each
   step (fine for tens of them; a grid for thousands); a fast path on flat
   patches; the physics on a worker in the browser.
+
+## Done 2026-12-09: solids, 3D things through the surface
+
+Asked by the user: 3D objects moving through the surface, each a frozen
+but changing shape where it cuts it. docs/DESIGN.md ("Solids") has how
+and the checks; every other scene's timeline the same
+(tools/compare.sh), the web's near. The demo has a level of it (a
+diamond bobbing through a plane, drawn as lit faces).
+
+Left, until a scene needs it:
+
+- **Drawing:** `meshBodies` does not draw solids (a host draws the 3D
+  thing); a host that wants the cross-section on the surface has to cut
+  it itself.
+- **The flat-level obstacles** (`ParticleWorld::Obstacle`, moving 2D
+  capsules, used by nothing here) are a solid lying in the plane: to go
+  when no host uses them.
 
 ## Done 2026-12-08: one-sided surfaces, geometry-central out
 

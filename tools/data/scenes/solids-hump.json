@@ -1,0 +1,15 @@
+{
+  "surface": "hump.obj",
+  "scale": 1.0,
+  "duration": 8,
+  "moments": [0, 2, 4, 6, 8],
+  "solids": [
+    { "name": "ball over hump", "shape": "sphere", "radius": 40, "at": [200, 75, 375], "velocity": [30, 0, 0] }
+  ],
+  "bodies": [
+    { "name": "lattice on hump", "shape": "lattice", "columns": 7, "rows": 7, "spacing": 4,
+      "at": [311.3, 68.6, 375.1], "towards": [1, 0, 0], "material": "soft" },
+    { "name": "square on hump", "shape": "square", "size": 20, "structure": "shape",
+      "at": [330, 68.6, 410], "towards": [1, 0, 0] }
+  ]
+}
