@@ -36,6 +36,13 @@ struct LaidShapes
         // last).
         std::vector<size_t> cornerStart;
         std::vector<Surface::Place> corners;
+        // Where the corners stand when the caller places them (every
+        // outline's points in order, e.g. each located through the UV layout
+        // where it lies on the map): used for corners instead of walking to
+        // them from the anchor, which bends round any curvature between
+        // (behind a wormhole's throat, a whole sector of a big object). Empty:
+        // walked.
+        std::vector<Surface::Place> given;
         std::vector<std::vector<Surface::Place>> sides;
         // Per outline its fill: triangles, each corner a place on the
         // triangle it lies on (none for an open or hollow one).
