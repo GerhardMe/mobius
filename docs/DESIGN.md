@@ -66,6 +66,11 @@ A surface is a triangle mesh (OBJ; `Surface::load`, scaled to level units).
 - Walls are straight stretches **filed by the triangle they cross**
   (`SurfaceWalls`: ends as corner weights). A drawing laid on a surface has
   its sides walked as geodesics and cut into such pieces.
+- A laid drawing's **corners** are walked from its anchor, unless the host
+  places them (`LaidShapes::Object::given`, e.g. each located through the UV
+  layout): walked from one anchor, whatever lies behind a wormhole's throat
+  bends round it (Displaced's caves with a wormhole: fills thousands of
+  times their drawn area).
 - The surface's **open edge** (a side with no neighbour) is a wall too:
   what reaches it bounces off.
 

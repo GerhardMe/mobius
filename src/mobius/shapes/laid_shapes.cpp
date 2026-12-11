@@ -32,7 +32,7 @@ void LaidShapes::add(const SvgShape &shape, const std::string &file, const Surfa
 namespace
 {
 // ---------------------------------------------------------------------------
-// layObject — the corners walked to from the anchor; per outline each
+// layObject — the corners walked to from the anchor (or as given); per outline each
 // corner's path to the next (aim from it); per closed outline its fill.
 // The checks: one more aim from the anchor to every corner (a corner
 // walked to lies at its offset's length along the surface, so the way aim
@@ -46,13 +46,25 @@ double layObject(const Surface &surface, LaidShapes::Object &object)
     surface.frame(object.place, x, y);
     int stopped = 0;
     std::vector<float> offsets;
+    object.cornerStart.clear();
+    object.corners.clear();
+    object.sides.clear();
+    fills.clear();
+    object.fillRatio.clear();
+    object.worstCorner = 0.0f;
+    size_t points = 0;
+    for (const SvgShape::Outline &o : object.shape.outlines)
+        points += o.points.size();
+    const bool given = !object.given.empty() && object.given.size() == points;
     for (const SvgShape::Outline &o : object.shape.outlines)
     {
         object.cornerStart.push_back(object.corners.size());
         for (Vec2 p : o.points)
         {
             Surface::Place at;
-            if (!surface.walk(object.place, x * p.x + y * p.y, at))
+            if (given)
+                at = object.given[object.corners.size()];
+            else if (!surface.walk(object.place, x * p.x + y * p.y, at))
                 stopped++;
             object.corners.push_back(at);
             offsets.push_back(p.length());
@@ -61,9 +73,12 @@ double layObject(const Surface &surface, LaidShapes::Object &object)
     object.cornerStart.push_back(object.corners.size());
 
     std::vector<glm::vec3> ways;
-    surface.aim(object.place, object.corners, ways, nullptr);
-    for (size_t i = 0; i < ways.size(); i++)
-        object.worstCorner = std::max(object.worstCorner, std::fabs(glm::length(ways[i]) - offsets[i]));
+    if (!given) // a placed corner's way from the anchor need not be its offset
+    {
+        surface.aim(object.place, object.corners, ways, nullptr);
+        for (size_t i = 0; i < ways.size(); i++)
+            object.worstCorner = std::max(object.worstCorner, std::fabs(glm::length(ways[i]) - offsets[i]));
+    }
 
     for (size_t k = 0; k < object.shape.outlines.size(); k++)
     {
