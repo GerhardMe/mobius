@@ -118,7 +118,13 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   joins them (so a squashed soft shape cannot fold through itself) or the
   body is marked as not meeting itself. Categories and masks as Box2D's;
   `WALLS` in a mask meets the walls. Two bodies can be kept apart
-  (`setApart`).
+  (`setApart`), a body's meeting itself switched (`setSelfContact`), and two
+  single particles let pass (`setPassing`: a chain that meets itself, but
+  for its near neighbours).
+- **A particle inside a shape** (its middle past the outline: a limb hauled
+  in) is pushed out through the nearest side, at most its reach a substep;
+  pushed off that side the way it lay, it was driven on through. Where a
+  shape's corners last lay is not used once the shape has been put far off.
 - **Finding pairs:** once a step (`gatherNearby`), through a grid of cubes
   as wide as the farthest reach, each particle against the 27 cubes round
   it, in the order of a search of every pair, so contacts are solved in the

@@ -26,6 +26,7 @@ int ParticleWorld::addParticle(SpacePoint at, float radius, float mass, int body
     p.body = body;
     points.push_back(p);
     joined.emplace_back();
+    passing.emplace_back();
     return static_cast<int>(points.size()) - 1;
 }
 
@@ -698,6 +699,8 @@ bool ParticleWorld::meet(int i, int j) const
 {
     const Particle &a = points[i], &b = points[j];
     if (!(a.mask & b.category) || !(b.mask & a.category))
+        return false;
+    if (!passing[i].empty() && std::find(passing[i].begin(), passing[i].end(), j) != passing[i].end())
         return false;
     if (a.body != b.body)
         return apart.empty() ||

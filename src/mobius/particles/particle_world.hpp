@@ -268,6 +268,16 @@ public:
     // arm, as Box2D's filter joints), or meet again.
     void setApart(int bodyA, int bodyB, bool apart);
 
+    // Whether a body's particles meet each other (addBody's), changed; and
+    // two particles that never do, of one body or two (a chain's near
+    // neighbours, what overlaps where it is drawn).
+    void setSelfContact(int body, bool meets) { selfContacts[body] = meets; }
+    void setPassing(int a, int b)
+    {
+        passing[a].push_back(b);
+        passing[b].push_back(a);
+    }
+
     // A spring (see above): its particle (-1: none), the point it pulls
     // towards and that point's velocity (units/s, in the particle's
     // chart; the point is moved along by it each substep), its stiffness
@@ -610,6 +620,7 @@ private:
     // Per particle, the particles a distance joins it to (they do not meet
     // in contacts).
     std::vector<std::vector<int>> joined;
+    std::vector<std::vector<int>> passing; // per particle, those it never meets (setPassing)
     std::vector<char> selfContacts; // per body
     // Per body its breaking (setBreaking); whether any constraint broke
     // this substep (set by the solver's threads); how many have.

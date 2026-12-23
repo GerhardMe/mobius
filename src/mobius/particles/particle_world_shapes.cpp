@@ -52,6 +52,14 @@ ParticleWorld::ShapePoint ParticleWorld::placeShapePoint(const Shape &shape, Vec
     const Vec2 way = out.arm * (1.0f / length);
     Vec2 carried = way;
     bool mirrored = false; // the point's chart mirrored against the middle's
+    // (Where it lay is no help once the shape has been put somewhere far off:
+    // the search from there ended anywhere on the way.)
+    if (near && !space.flat)
+    {
+        const glm::vec3 d = space.position(*near) - space.position(shape.at);
+        if (glm::dot(d, d) > 4.0f * length * length)
+            near = nullptr;
+    }
     if (space.flat || !near)
         out.at = go(shape.at, out.arm, &carried, &mirrored);
     else
@@ -578,7 +586,10 @@ void ParticleWorld::collideShapeWalls(int shape)
 // chart, the side it overlaps most pushed apart from it as two particles
 // are (collideParticles), the shape's share by its weight at the side's
 // nearest point (measured from the nearer of the side's corners), the speed
-// at which they still close taken off (inelastic, momentum kept).
+// at which they still close taken off (inelastic, momentum kept). A
+// particle whose middle is inside the outline is pushed out through its
+// nearest side (pushed off that side the way it lay, one hauled in past it
+// was driven on through the shape), by at most its reach a substep.
 // ---------------------------------------------------------------------------
 void ParticleWorld::collideShapeParticle(int shape, int particle)
 {
@@ -590,14 +601,17 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
     std::vector<Turn> turns(n);
     for (size_t c = 0; c < n; c++)
         to[c] = towards(p.at, near.corners[c].at, turns[c]);
-    float best = 0.0f, bestS = 0.0f;
+    float best = -INFINITY, bestS = 0.0f;
     int bestC = -1, bestNext = -1;
+    bool inside = false;
     Vec2 bestAway = {0.0f, 0.0f};
     for (size_t l = 0; l + 1 < near.loopStart.size(); l++)
         for (int c = near.loopStart[l]; c < near.loopStart[l + 1]; c++)
         {
             const int next = c + 1 < near.loopStart[l + 1] ? c + 1 : near.loopStart[l];
             const Vec2 A = to[c], side = to[next] - A;
+            if ((A.y > 0.0f) != (to[next].y > 0.0f) && A.x - A.y * side.x / side.y > 0.0f)
+                inside = !inside;
             const float lengthSq = side.lengthSq();
             const float s = lengthSq > 1e-12f ? std::clamp(-A.dot(side) / lengthSq, 0.0f, 1.0f) : 0.0f;
             const Vec2 away = (A + side * s) * -1.0f; // from the side's nearest point to p
@@ -611,10 +625,12 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
                 bestAway = away;
             }
         }
-    if (bestC < 0)
+    if (bestC < 0 || (!inside && best <= 0.0f))
         return;
     const float distance = bestAway.length();
-    const Vec2 normal = distance > 1e-6f ? bestAway * (1.0f / distance)
+    if (inside)
+        best = std::min(reach + distance, reach);
+    const Vec2 normal = distance > 1e-6f ? bestAway * ((inside ? -1.0f : 1.0f) / distance)
                                          : perp(to[bestNext] - to[bestC]).normalized() * -1.0f;
     const int end = bestS < 0.5f ? bestC : bestNext;
     const Hold hold = {shape, near.corners[bestC].arm + (near.corners[bestNext].arm - near.corners[bestC].arm) * bestS,
