@@ -553,6 +553,7 @@ void ParticleWorld::gatherNearby(float stepTime)
     }
     margin = std::max(1.0f, std::min(2.0f * fastest * stepTime, MARGIN_RADII * widest));
     nearby.resize(points.size());
+    stood.resize(points.size(), SpacePoint{-1, {0.0f, 0.0f}});
     for (size_t i = 0; i < points.size(); i++)
     {
         nearby[i].cell = points[i].at.cell;
@@ -739,6 +740,10 @@ void ParticleWorld::substep(float h, float ahead)
         collideShapes();
     if (!solids.empty())
         collideSolids();
+    // (What pushed them since may have pushed them through.)
+    for (size_t i = 0; i < points.size(); i++)
+        if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS) && !nearby[i].walls.empty())
+            keepSide(static_cast<int>(i));
     if (!obstacles.empty() && space.flat)
         collideObstacles(ahead);
     bounce();
@@ -1096,11 +1101,76 @@ void ParticleWorld::solvePin(const Constraint &c, float h)
     shift(a, toTarget * (-wa * lambda / distance));
 }
 
+// Whether the way from `from` to `to` crosses the wall.
+static bool crossesWall(Vec2 from, Vec2 to, const NearWall &wall)
+{
+    const Vec2 side = wall.b - wall.a, way = to - from;
+    return cross(side, from - wall.a) * cross(side, to - wall.a) < 0.0f &&
+           cross(way, wall.a - from) * cross(way, wall.b - from) <= 0.0f;
+}
+
+// ---------------------------------------------------------------------------
+// stoodAt — where the particle stood after the walls last had it, in its
+// chart now, and the walls near it reaching that far; false: not yet, or
+// put elsewhere since (further off than anything solved moves it).
+// ---------------------------------------------------------------------------
+bool ParticleWorld::stoodAt(int index, Vec2 &from)
+{
+    const Particle &p = points[index];
+    Nearby &near = nearby[index];
+    const SpacePoint &last = stood[index];
+    if (last.cell < 0)
+        return false;
+    const float far = 8.0f * (p.radius + margin);
+    if (last.cell == p.at.cell)
+        from = last.p;
+    else
+    {
+        const glm::vec3 d = space.position(last) - space.position(p.at);
+        if (glm::dot(d, d) >= far * far)
+            return false;
+        from = p.at.p + towards(p.at, last);
+    }
+    const float way = (p.at.p - from).length();
+    if (way >= far)
+        return false;
+    if (near.cell != p.at.cell || way > margin)
+    {
+        near.cell = p.at.cell;
+        near.walls.clear();
+        space.wallsNear(p.at, p.radius + way + margin, near.walls);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// keepSide — the particle back where it stood if it lies across a wall from
+// there.
+// ---------------------------------------------------------------------------
+void ParticleWorld::keepSide(int index)
+{
+    Particle &p = points[index];
+    Vec2 from;
+    if (!stoodAt(index, from))
+        return;
+    for (const NearWall &wall : nearby[index].walls)
+        if (crossesWall(from, p.at.p, wall))
+        {
+            place(p, from - p.at.p);
+            return;
+        }
+}
+
 // ---------------------------------------------------------------------------
 // collideWalls — the particle pushed out of every wall it overlaps (along
 // the way from the wall's nearest point to it), its slide along the wall
 // (its velocity along it over the substep) cut back by friction (by up to
 // friction × how far it was pushed); each touch noted for its bounce.
+// One driven across a wall since it last stood here (a limb caught between
+// two bodies, or hauled round a corner, by what was solved after the walls)
+// is pushed back out on the side it came from: pushed off the wall as it
+// lay, it was let through, and then kept on the far side. Where the walls
+// still leave it across one (a corner), it goes back to where it stood.
 // ---------------------------------------------------------------------------
 void ParticleWorld::collideWalls(int index)
 {
@@ -1112,15 +1182,26 @@ void ParticleWorld::collideWalls(int index)
         near.walls.clear();
         space.wallsNear(p.at, p.radius + margin, near.walls);
     }
+    Vec2 from = {0.0f, 0.0f};
+    const bool kept = stoodAt(index, from);
+    const int cell = p.at.cell;
     for (const NearWall &wall : near.walls)
     {
         const Vec2 nearest = Vec2::closestPointOnSegment(p.at.p, wall.a, wall.b);
         Vec2 away = p.at.p - nearest;
         float distance = away.length();
-        if (distance >= p.radius)
+        const bool through = kept && p.at.cell == cell && crossesWall(from, p.at.p, wall);
+        if (distance >= p.radius && !through)
             continue;
         Vec2 normal;
-        if (distance > 1e-6f)
+        if (through)
+        {
+            normal = perp(wall.b - wall.a).normalized();
+            if (normal.dot(from - wall.a) < 0.0f)
+                normal = normal * -1.0f;
+            distance = normal.dot(p.at.p - wall.a); // (below 0: past it)
+        }
+        else if (distance > 1e-6f)
             normal = away * (1.0f / distance);
         else
         {
@@ -1140,6 +1221,9 @@ void ParticleWorld::collideWalls(int index)
             shift(p, slide * (-std::min(1.0f, friction * push / slideLength)));
         touches.push_back({index, p.at.cell, normal, speedBefore});
     }
+    if (kept && !near.walls.empty())
+        keepSide(index);
+    stood[index] = p.at;
 }
 
 // ---------------------------------------------------------------------------

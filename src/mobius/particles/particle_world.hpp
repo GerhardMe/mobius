@@ -728,6 +728,11 @@ private:
     // distances read far from their rests on average.
     std::vector<float> stackedBody;
     void collideWalls(int index);
+    // Per particle, where it stood once the walls had last had it (cell -1:
+    // not yet): the side of them it is kept on (collideWalls).
+    std::vector<SpacePoint> stood;
+    bool stoodAt(int index, Vec2 &from);
+    void keepSide(int index);
     void collideParticles();
     // The walls' corners within reach of p (in its chart), into out (the
     // ends of the walls wallsNear gives that lie within reach).

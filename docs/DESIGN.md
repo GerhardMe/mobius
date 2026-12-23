@@ -125,6 +125,12 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   in) is pushed out through the nearest side, at most its reach a substep;
   pushed off that side the way it lay, it was driven on through. Where a
   shape's corners last lay is not used once the shape has been put far off.
+- **A wall has the side a particle came from.** Each particle keeps where it
+  stood once the walls last had it (`stood`); driven across one since (caught
+  between two bodies, hauled round a corner), it is pushed back out on that
+  side, and after the bodies' contacts put back where it stood (`keepSide`).
+  Pushed off the wall as it lay, it was let through, then kept on the far
+  side.
 - **Finding pairs:** once a step (`gatherNearby`), through a grid of cubes
   as wide as the farthest reach, each particle against the 27 cubes round
   it, in the order of a search of every pair, so contacts are solved in the
