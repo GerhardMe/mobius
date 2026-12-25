@@ -337,7 +337,7 @@ void meshBodies(const ParticleWorld &world, const ParticleSpace &space, const Bo
     auto solidNumber = [&](int body, int &shape) {
         const Rgba node = colourOf(look.nodeColour, body);
         shape = node.r | node.g << 8;
-        return node.a == 0;
+        return node.a == 0 && !(body >= 0 && body < static_cast<int>(look.hidden.size()) && look.hidden[body]);
     };
     for (size_t i = 0; i < points.size(); i++)
     {

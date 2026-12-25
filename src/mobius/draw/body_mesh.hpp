@@ -89,6 +89,10 @@ struct BodyLook
     // none: 1): a limb as wide as its drawing (its collision radius is
     // JointedBody::LIMB_THICKNESS of it).
     std::vector<float> solidScale;
+    // Of the bodies drawn solid, those left out altogether (per body id, not
+    // 0; none: all are drawn): what a host draws in another way, or knows to
+    // be out of the picture, costs nothing.
+    std::vector<char> hidden;
     // As their network (debug), a shape's pieces' colours (per body id, per
     // piece; none: the node colour), each filled DEBUG_FILL opaque.
     std::vector<std::vector<Rgba>> pieceColours;
