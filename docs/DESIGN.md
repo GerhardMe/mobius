@@ -87,6 +87,12 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   32, 0.1%). Each substep: springs pull, particles move by their velocity
   (a step along the surface, the velocity carried into the chart reached),
   every constraint is solved once, then contacts and bounces.
+- **A still body can sleep** (`setMaySleep`, off unless a host asks): slower
+  than 0.15 units/s for half a second, with nothing awake joined to it or
+  near enough to touch it in the step, it is left out of the step
+  altogether. Something coming near, a velocity, a pull or a changed rest
+  angle wakes it. Displaced's four hanging curtain halves were 480 of its 774
+  constraints.
 - **Each correction changes the velocity directly** (Δ/h added), rather
   than velocity being taken as a difference of positions: at 32 substeps a
   particle moves hundredths of a unit a substep, and positions hundreds of

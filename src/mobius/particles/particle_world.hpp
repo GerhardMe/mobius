@@ -309,7 +309,18 @@ public:
     // A changed rest angle for an angle constraint (radians), its shape
     // (the angle it was made at), and its stiffness, damping and limit
     // changed (a held arm's looser shoulder).
-    void setAngle(int constraint, float rest) { constraints[constraint].rest = rest; }
+    void setAngle(int constraint, float rest)
+    {
+        Constraint &c = constraints[constraint];
+        const int body = points[c.b].body;
+        if (sleeping(body))
+        {
+            if (std::fabs(rest - c.rest) < WAKE_ANGLE)
+                return; // (left as it is, so that a slow change adds up)
+            stillFor[body] = 0.0f;
+        }
+        c.rest = rest;
+    }
     // Rest angles for several angle constraints (constraint, radians) at
     // once, as setAngle: what a body's muscles set each frame (bendLimb).
     void setAngles(const std::vector<std::pair<int, float>> &rests);
@@ -521,6 +532,15 @@ public:
     // The constraints, to read (a host drawing them).
     const std::vector<Constraint> &constraintList() const { return constraints; }
     int bodyCount() const { return bodies; }
+    // Lets a body of particles sleep (off unless asked for): once all of it
+    // has been slower than SLEEP_SPEED for SLEEP_TIME seconds, and nothing
+    // awake is joined to it or near enough to touch it within the step, it
+    // is stopped and left out of the step (findSleepers). It wakes as
+    // something comes near, as a host gives it a velocity, a pull or a rest
+    // angle WAKE_ANGLE from the one it fell asleep with.
+    void setMaySleep(int body, bool may);
+    bool sleeping(int body) const { return body >= 0 && body < static_cast<int>(asleep.size()) && asleep[body]; }
+    static constexpr float SLEEP_SPEED = 0.15f, SLEEP_TIME = 0.5f, WAKE_ANGLE = 2e-3f;
     // The breaking of every body (setBreaking), by id.
     const std::vector<Breaking> &breakings() const { return breaking; }
 
@@ -653,6 +673,14 @@ private:
     float substepTime = 1.0f; // this substep's length (s), for shift
 
     void substep(float h, float ahead);
+    // Which bodies sleep through this step (setMaySleep), found once what
+    // is near what is known; then the pairs of sleepers dropped and the
+    // awake constraints listed (only while something sleeps). h: the step.
+    std::vector<uint8_t> maySleep, asleep; // per body
+    std::vector<float> stillFor;           // per body: how long it has been still (s)
+    std::vector<int> awakeConstraints;
+    bool anyAsleep = false;
+    void findSleepers(float h);
     // Each constraint's stacked word, once a step (markStacked): 1 while
     // its body's joins read far from their rests on average, 0 at ease.
     // The solver judges no breaking while the word is set: what a body

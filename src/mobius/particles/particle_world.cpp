@@ -350,6 +350,7 @@ void ParticleWorld::step(float dt)
         gatherNearby(h * static_cast<float>(substeps));
         if (!solids.empty())
             gatherSolids(h * static_cast<float>(substeps));
+        findSleepers(h * static_cast<float>(substeps));
         markStacked();
         for (int i = 0; i < substeps; i++)
             substep(h, h * static_cast<float>((steps - s) * substeps - i - 1));
@@ -733,7 +734,7 @@ void ParticleWorld::substep(float h, float ahead)
 
     touches.clear();
     for (size_t i = 0; i < points.size(); i++)
-        if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS))
+        if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS) && !sleeping(points[i].body))
             collideWalls(static_cast<int>(i));
     collideParticles();
     if (!shapeBodies.empty())
@@ -742,11 +743,106 @@ void ParticleWorld::substep(float h, float ahead)
         collideSolids();
     // (What pushed them since may have pushed them through.)
     for (size_t i = 0; i < points.size(); i++)
-        if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS) && !nearby[i].walls.empty())
+        if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS) && !nearby[i].walls.empty() &&
+            !sleeping(points[i].body))
             keepSide(static_cast<int>(i));
     if (!obstacles.empty() && space.flat)
         collideObstacles(ahead);
     bounce();
+}
+
+// ---------------------------------------------------------------------------
+// setMaySleep, findSleepers — see the header. A body ready to sleep is kept
+// awake by anything awake that can move and is joined to it by a constraint,
+// pulls it by a spring, or may touch it within the step (the pairs, shapes
+// and moving solids gathered); what it keeps awake may in turn keep awake
+// what is joined to that, so the looking goes on until nothing changes.
+// ---------------------------------------------------------------------------
+void ParticleWorld::setMaySleep(int body, bool may)
+{
+    if (static_cast<int>(maySleep.size()) <= body)
+        maySleep.resize(static_cast<size_t>(body) + 1, 0);
+    maySleep[body] = may;
+}
+
+void ParticleWorld::findSleepers(float h)
+{
+    anyAsleep = false;
+    if (std::find(maySleep.begin(), maySleep.end(), 1) == maySleep.end())
+    {
+        asleep.clear();
+        return;
+    }
+    const size_t n = static_cast<size_t>(bodies);
+    maySleep.resize(n, 0);
+    stillFor.resize(n, 0.0f);
+    std::vector<uint8_t> moves(n, 0);
+    for (const Particle &p : points)
+        if (p.body >= 0 && p.velocity.lengthSq() > SLEEP_SPEED * SLEEP_SPEED)
+            moves[p.body] = 1;
+    bool ready = false;
+    asleep.assign(n, 0);
+    for (size_t b = 0; b < n; b++)
+    {
+        stillFor[b] = moves[b] ? 0.0f : stillFor[b] + h;
+        asleep[b] = maySleep[b] && stillFor[b] >= SLEEP_TIME && obstacles.empty();
+        ready = ready || asleep[b];
+    }
+    if (!ready)
+        return;
+    // Two particles that touch or are joined: a sleeper woken by the other's
+    // being awake and free to move. True if one was.
+    auto wake = [&](int i, int j) {
+        const Particle &a = points[i], &b = points[j];
+        const bool sa = sleeping(a.body), sb = sleeping(b.body);
+        if (sa == sb || (sa ? b : a).inverseMass <= 0.0f)
+            return false;
+        asleep[sa ? a.body : b.body] = 0;
+        return true;
+    };
+    auto wakeAlone = [&](int i) {
+        if (sleeping(points[i].body))
+            asleep[points[i].body] = 0;
+    };
+    for (const auto &[k, i] : shapeParticles)
+        if (shapeBodies[k].inverseMass + shapeBodies[k].inverseInertia > 0.0f)
+            wakeAlone(i);
+    for (const auto &[k, i] : solidParticles)
+        if (solids[k].period > 0.0f || glm::length(solids[k].velocity) + glm::length(solids[k].spin) > 0.0f)
+            wakeAlone(i);
+    for (const Constraint &c : constraints)
+        if (c.kind == Kind::ShapeJoint || c.kind == Kind::ShapeAngle)
+            wakeAlone(c.a);
+    for (const Spring &s : springs)
+        if (s.particle >= 0 && s.maxForce > 0.0f && s.reaction < 0)
+            wakeAlone(s.particle);
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (const auto &[i, j] : pairs)
+            changed = wake(i, j) || changed;
+        for (const Constraint &c : constraints)
+            if (c.kind == Kind::Distance || c.kind == Kind::Angle)
+            {
+                changed = wake(c.a, c.b) || changed;
+                if (c.kind == Kind::Angle)
+                    changed = wake(c.b, c.c) || changed;
+            }
+        for (const Spring &s : springs)
+            if (s.particle >= 0 && s.maxForce > 0.0f && s.reaction >= 0)
+                changed = wake(s.particle, s.reaction) || changed;
+    }
+    anyAsleep = std::find(asleep.begin(), asleep.end(), 1) != asleep.end();
+    if (!anyAsleep)
+        return;
+    pairs.erase(std::remove_if(pairs.begin(), pairs.end(),
+                               [&](const std::pair<int, int> &p)
+                               { return sleeping(points[p.first].body) || sleeping(points[p.second].body); }),
+                pairs.end());
+    awakeConstraints.clear();
+    for (size_t k = 0; k < constraints.size(); k++)
+        if (constraints[k].kind != Kind::None && !sleeping(points[constraints[k].a].body))
+            awakeConstraints.push_back(static_cast<int>(k));
 }
 
 // ---------------------------------------------------------------------------
@@ -755,7 +851,10 @@ void ParticleWorld::substep(float h, float ahead)
 // ---------------------------------------------------------------------------
 void ParticleWorld::solveAll(float h)
 {
-    if (pool && pool->threadCount() > 1)
+    if (anyAsleep)
+        for (int i : awakeConstraints)
+            solve(constraints[i], h);
+    else if (pool && pool->threadCount() > 1)
     {
         if (islandsStale)
             findIslands();
@@ -780,7 +879,7 @@ void ParticleWorld::moveParticles(std::vector<Particle> &moved, float h) const
 {
     for (Particle &p : moved)
     {
-        if (p.inverseMass <= 0.0f)
+        if (p.inverseMass <= 0.0f || (anyAsleep && &moved == &points && sleeping(p.body)))
         {
             p.velocity = {0.0f, 0.0f};
             continue;
