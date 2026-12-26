@@ -100,6 +100,9 @@ namespace mobius
 class ParticleWorld
 {
 public:
+    // A world can be copied (not assigned) as it stands between two steps:
+    // a snapshot to read or draw while the world itself steps on another
+    // thread.
     explicit ParticleWorld(const ParticleSpace &space)
         : space(space)
     {
@@ -699,7 +702,14 @@ private:
     // this substep (set by the solver's threads); how many have.
     std::vector<Breaking> breaking;
     std::vector<int> parents; // per body, the one it broke off from (-1: none)
-    std::atomic<bool> anyBroken{false};
+    // (Copied with the world: an atomic alone cannot be.)
+    struct Raised : std::atomic<bool>
+    {
+        using std::atomic<bool>::operator=;
+        Raised() : std::atomic<bool>(false) {}
+        Raised(const Raised &other) : std::atomic<bool>(other.load()) {}
+    };
+    Raised anyBroken;
     int broken = 0;
     const Breaking &breakingOf(int body) const
     {
