@@ -348,6 +348,7 @@ void ParticleWorld::step(float dt)
     for (int s = 0; s < steps; s++)
     {
         gatherNearby(h * static_cast<float>(substeps));
+        gatherCords();
         if (!solids.empty())
             gatherSolids(h * static_cast<float>(substeps));
         findSleepers(h * static_cast<float>(substeps));
@@ -546,7 +547,14 @@ void ParticleWorld::gatherNearby(float stepTime)
             for (const Vec2 c : loop)
                 far = std::max(far, c.length());
         shapeNear[k].reach = far + s.radius;
-        shapeNear[k].placed = false;
+        if (!undisturbed(static_cast<int>(k)))
+        {
+            shapeNear[k].slept = false;
+            if (sleeping(s.body))
+                stillFor[s.body] = 0.0f;
+        }
+        if (!shapeNear[k].slept)
+            shapeNear[k].placed = false;
         if (s.gone)
             continue;
         fastest = std::max(fastest, s.velocity.length() + std::fabs(s.spin) * far);
@@ -562,33 +570,9 @@ void ParticleWorld::gatherNearby(float stepTime)
         if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS))
             space.wallsNear(points[i].at, points[i].radius + margin, nearby[i].walls);
     }
-    // Each shape's corners' walls, and its sides' walls' corners (from the
-    // side's first corner, as far as the side and its thickness, and twice
-    // the margin).
     for (size_t k = 0; k < shapeBodies.size(); k++)
-    {
-        const Shape &s = shapeBodies[k];
-        ShapeNear &near = placedShape(static_cast<int>(k));
-        const size_t n = near.corners.size();
-        near.walls.assign(n, {});
-        near.sideCell.assign(n, -1);
-        near.sideCorners.assign(n, {});
-        if (s.gone || s.inverseMass + s.inverseInertia <= 0.0f || !(s.mask & WALLS))
-            continue;
-        for (size_t c = 0; c < n; c++)
-        {
-            near.walls[c].cell = near.corners[c].at.cell;
-            space.wallsNear(near.corners[c].at, s.radius + margin, near.walls[c].walls);
-        }
-        for (size_t l = 0; l + 1 < near.loopStart.size(); l++)
-            for (int c = near.loopStart[l]; c < near.loopStart[l + 1]; c++)
-            {
-                const int next = c + 1 < near.loopStart[l + 1] ? c + 1 : near.loopStart[l];
-                const float side = (near.corners[next].arm - near.corners[c].arm).length();
-                near.sideCell[c] = near.corners[c].at.cell;
-                cornersNear(near.corners[c].at, side + s.radius + 2.0f * margin, near.sideCorners[c]);
-            }
-    }
+        if (!shapeNear[k].slept)
+            gatherShape(static_cast<int>(k));
     pairs.clear();
     // The shapes against the particles and each other: those whose 3D
     // distance (never more than along the surface) is within their reaches.
@@ -682,6 +666,45 @@ void ParticleWorld::gatherNearby(float stepTime)
 }
 
 // ---------------------------------------------------------------------------
+// gatherShape, undisturbed — see the header. A shape's corners' walls, and
+// its sides' walls' corners (from the side's first corner, as far as the side
+// and its thickness, and twice the margin).
+// ---------------------------------------------------------------------------
+void ParticleWorld::gatherShape(int shape)
+{
+    const Shape &s = shapeBodies[shape];
+    ShapeNear &near = placedShape(shape);
+    const size_t n = near.corners.size();
+    near.walls.assign(n, {});
+    near.sideCell.assign(n, -1);
+    near.sideCorners.assign(n, {});
+    if (s.gone || s.inverseMass + s.inverseInertia <= 0.0f || !(s.mask & WALLS))
+        return;
+    for (size_t c = 0; c < n; c++)
+    {
+        near.walls[c].cell = near.corners[c].at.cell;
+        space.wallsNear(near.corners[c].at, s.radius + margin, near.walls[c].walls);
+    }
+    for (size_t l = 0; l + 1 < near.loopStart.size(); l++)
+        for (int c = near.loopStart[l]; c < near.loopStart[l + 1]; c++)
+        {
+            const int next = c + 1 < near.loopStart[l + 1] ? c + 1 : near.loopStart[l];
+            const float side = (near.corners[next].arm - near.corners[c].arm).length();
+            near.sideCell[c] = near.corners[c].at.cell;
+            cornersNear(near.corners[c].at, side + s.radius + 2.0f * margin, near.sideCorners[c]);
+        }
+}
+
+bool ParticleWorld::undisturbed(int shape) const
+{
+    const Shape &s = shapeBodies[shape];
+    const ShapeNear &near = shapeNear[shape];
+    return near.slept && !s.gone && s.inverseMass + s.inverseInertia > 0.0f && s.velocity.x == 0.0f &&
+           s.velocity.y == 0.0f && s.spin == 0.0f && s.at.cell == near.sleptAt.cell && s.at.p.x == near.sleptAt.p.x &&
+           s.at.p.y == near.sleptAt.p.y && s.axis.x == near.sleptAxis.x && s.axis.y == near.sleptAxis.y;
+}
+
+// ---------------------------------------------------------------------------
 // cornersNear — see the header.
 // ---------------------------------------------------------------------------
 void ParticleWorld::cornersNear(SpacePoint p, float reach, std::vector<Vec2> &out)
@@ -717,7 +740,9 @@ bool ParticleWorld::meet(int i, int j) const
 // substep — one substep of h seconds (see the header): drag and motion, the
 // constraints once each, the contacts (their corrections changing the
 // velocities as they go: shift), then the walls' bounce; the shapes and
-// solids moved with the particles, their contacts after the particles'.
+// solids moved with the particles, their contacts after the particles'. The
+// cords' links tightened after the constraints, off the walls' corners after
+// their particles, and kept from lying across a wall last.
 // ---------------------------------------------------------------------------
 void ParticleWorld::substep(float h, float ahead)
 {
@@ -731,11 +756,14 @@ void ParticleWorld::substep(float h, float ahead)
     solveAll(h);
     if (anyBroken.load(std::memory_order_relaxed))
         breakApart();
+    tightenCords();
 
     touches.clear();
+    pressed.clear();
     for (size_t i = 0; i < points.size(); i++)
         if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS) && !sleeping(points[i].body))
             collideWalls(static_cast<int>(i));
+    collideCords();
     collideParticles();
     if (!shapeBodies.empty())
         collideShapes();
@@ -746,6 +774,7 @@ void ParticleWorld::substep(float h, float ahead)
         if (points[i].inverseMass > 0.0f && (points[i].mask & WALLS) && !nearby[i].walls.empty() &&
             !sleeping(points[i].body))
             keepSide(static_cast<int>(i));
+    keepCords();
     if (!obstacles.empty() && space.flat)
         collideObstacles(ahead);
     bounce();
@@ -771,6 +800,7 @@ void ParticleWorld::findSleepers(float h)
     if (std::find(maySleep.begin(), maySleep.end(), 1) == maySleep.end())
     {
         asleep.clear();
+        wakeShapes();
         return;
     }
     const size_t n = static_cast<size_t>(bodies);
@@ -780,6 +810,13 @@ void ParticleWorld::findSleepers(float h)
     for (const Particle &p : points)
         if (p.body >= 0 && p.velocity.lengthSq() > SLEEP_SPEED * SLEEP_SPEED)
             moves[p.body] = 1;
+    for (size_t k = 0; k < shapeBodies.size(); k++)
+    {
+        const Shape &s = shapeBodies[k];
+        if (!s.gone && s.body >= 0 &&
+            s.velocity.length() + std::fabs(s.spin) * shapeNear[k].reach > SHAPE_SLEEP_SPEED)
+            moves[s.body] = 1;
+    }
     bool ready = false;
     asleep.assign(n, 0);
     for (size_t b = 0; b < n; b++)
@@ -789,7 +826,10 @@ void ParticleWorld::findSleepers(float h)
         ready = ready || asleep[b];
     }
     if (!ready)
+    {
+        wakeShapes();
         return;
+    }
     // Two particles that touch or are joined: a sleeper woken by the other's
     // being awake and free to move. True if one was.
     auto wake = [&](int i, int j) {
@@ -804,15 +844,37 @@ void ParticleWorld::findSleepers(float h)
         if (sleeping(points[i].body))
             asleep[points[i].body] = 0;
     };
-    for (const auto &[k, i] : shapeParticles)
-        if (shapeBodies[k].inverseMass + shapeBodies[k].inverseInertia > 0.0f)
-            wakeAlone(i);
+    // The same for a shape and a particle, two shapes, a shape alone.
+    auto freeShape = [&](int k) { return shapeBodies[k].inverseMass + shapeBodies[k].inverseInertia > 0.0f; };
+    auto wakeShapeAlone = [&](int k) {
+        if (sleeping(shapeBodies[k].body))
+            asleep[shapeBodies[k].body] = 0;
+    };
+    auto wakeShape = [&](int k, int i) {
+        const bool sk = sleeping(shapeBodies[k].body), si = sleeping(points[i].body);
+        if (sk == si || !(sk ? points[i].inverseMass > 0.0f : freeShape(k)))
+            return false;
+        asleep[sk ? shapeBodies[k].body : points[i].body] = 0;
+        return true;
+    };
+    auto wakeShapes2 = [&](int a, int b) {
+        const bool sa = sleeping(shapeBodies[a].body), sb = sleeping(shapeBodies[b].body);
+        if (sa == sb || !freeShape(sa ? b : a))
+            return false;
+        asleep[shapeBodies[sa ? a : b].body] = 0;
+        return true;
+    };
+    auto goes = [&](int k)
+    { return solids[k].period > 0.0f || glm::length(solids[k].velocity) + glm::length(solids[k].spin) > 0.0f; };
     for (const auto &[k, i] : solidParticles)
-        if (solids[k].period > 0.0f || glm::length(solids[k].velocity) + glm::length(solids[k].spin) > 0.0f)
+        if (goes(k))
             wakeAlone(i);
-    for (const Constraint &c : constraints)
-        if (c.kind == Kind::ShapeJoint || c.kind == Kind::ShapeAngle)
-            wakeAlone(c.a);
+    for (const auto &[k, j] : solidShapes)
+        if (goes(k))
+            wakeShapeAlone(j);
+    for (const Spring &s : springs)
+        if (s.shape >= 0 && s.maxForce > 0.0f)
+            wakeShapeAlone(s.shape);
     for (const Spring &s : springs)
         if (s.particle >= 0 && s.maxForce > 0.0f && s.reaction < 0)
             wakeAlone(s.particle);
@@ -821,6 +883,10 @@ void ParticleWorld::findSleepers(float h)
         changed = false;
         for (const auto &[i, j] : pairs)
             changed = wake(i, j) || changed;
+        for (const auto &[k, i] : shapeParticles)
+            changed = wakeShape(k, i) || changed;
+        for (const auto &[a, b] : shapePairs)
+            changed = wakeShapes2(a, b) || changed;
         for (const Constraint &c : constraints)
             if (c.kind == Kind::Distance || c.kind == Kind::Angle)
             {
@@ -828,10 +894,13 @@ void ParticleWorld::findSleepers(float h)
                 if (c.kind == Kind::Angle)
                     changed = wake(c.b, c.c) || changed;
             }
+            else if (c.kind == Kind::ShapeJoint || c.kind == Kind::ShapeAngle)
+                changed = wakeShape(c.c, c.a) || changed;
         for (const Spring &s : springs)
             if (s.particle >= 0 && s.maxForce > 0.0f && s.reaction >= 0)
                 changed = wake(s.particle, s.reaction) || changed;
     }
+    wakeShapes();
     anyAsleep = std::find(asleep.begin(), asleep.end(), 1) != asleep.end();
     if (!anyAsleep)
         return;
@@ -839,10 +908,48 @@ void ParticleWorld::findSleepers(float h)
                                [&](const std::pair<int, int> &p)
                                { return sleeping(points[p.first].body) || sleeping(points[p.second].body); }),
                 pairs.end());
+    shapeParticles.erase(std::remove_if(shapeParticles.begin(), shapeParticles.end(),
+                                        [&](const std::pair<int, int> &p) {
+                                            return sleeping(shapeBodies[p.first].body) || sleeping(points[p.second].body);
+                                        }),
+                         shapeParticles.end());
+    shapePairs.erase(std::remove_if(shapePairs.begin(), shapePairs.end(),
+                                    [&](const std::pair<int, int> &p) {
+                                        return sleeping(shapeBodies[p.first].body) || sleeping(shapeBodies[p.second].body);
+                                    }),
+                     shapePairs.end());
     awakeConstraints.clear();
     for (size_t k = 0; k < constraints.size(); k++)
         if (constraints[k].kind != Kind::None && !sleeping(points[constraints[k].a].body))
             awakeConstraints.push_back(static_cast<int>(k));
+}
+
+// ---------------------------------------------------------------------------
+// wakeShapes — once it is known what sleeps: a shape newly asleep stopped, and
+// how it lies kept; one awake again that was left out of gatherNearby's walls
+// given them.
+// ---------------------------------------------------------------------------
+void ParticleWorld::wakeShapes()
+{
+    for (size_t k = 0; k < shapeBodies.size(); k++)
+    {
+        Shape &s = shapeBodies[k];
+        ShapeNear &near = shapeNear[k];
+        const bool asleepNow = !s.gone && sleeping(s.body);
+        if (asleepNow && !near.slept)
+        {
+            s.velocity = {0.0f, 0.0f};
+            s.spin = 0.0f;
+            near.sleptAt = s.at;
+            near.sleptAxis = s.axis;
+        }
+        else if (!asleepNow && near.slept)
+        {
+            near.placed = false;
+            gatherShape(static_cast<int>(k));
+        }
+        near.slept = asleepNow;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1168,8 +1275,9 @@ void ParticleWorld::solveAngle(Constraint &c, float h)
     }
     else
         lambda = -error / denominator;
-    // The limit: past it, held back to it outright.
-    if (c.limit > 0.0f)
+    // The limit: past it, held back to it outright (but a limb's hauled taut
+    // round a corner, where it would stretch the links: its spring only).
+    if (c.limit > 0.0f && !hauledTaut(c.b))
     {
         const float turned = c.last + lambda * (wi * gi.lengthSq() + wj * gj.lengthSq() + wk * gk.lengthSq()) - c.shape;
         const float over = turned > c.limit ? turned - c.limit : turned < -c.limit ? turned + c.limit : 0.0f;
@@ -1177,6 +1285,13 @@ void ParticleWorld::solveAngle(Constraint &c, float h)
         if (over != 0.0f && stiff > 0.0f)
             lambda -= over / stiff;
     }
+    // At most TURN_MOST at once: moved straight along its gradients, a joint
+    // turned by an angle not small against 1 comes out longer than it was,
+    // and one far off (a limb pushed out of a ball all at once) was thrown
+    // farther out each substep, until the whole limb was strewn over the map.
+    const float turns = std::fabs(lambda) * (wi * gi.lengthSq() + wj * gj.lengthSq() + wk * gk.lengthSq());
+    if (turns > TURN_MOST)
+        lambda *= TURN_MOST / turns;
     shift(pi, turnBy(gi * (wi * lambda), toI, sameI));
     shift(pk, turnBy(gk * (wk * lambda), toK, sameK));
     shift(pj, gj * (wj * lambda));
@@ -1316,13 +1431,261 @@ void ParticleWorld::collideWalls(int index)
         const Vec2 moved = p.velocity * substepTime;
         const Vec2 slide = moved - normal * moved.dot(normal);
         const float slideLength = slide.length();
-        if (slideLength > 1e-7f)
+        // (A limb hauled taut slips: held fast at a corner by what presses
+        // it there, only its links gave.)
+        if (slideLength > 1e-7f && !hauledTaut(index))
             shift(p, slide * (-std::min(1.0f, friction * push / slideLength)));
         touches.push_back({index, p.at.cell, normal, speedBefore});
+        if (corded[index])
+            pressed.push_back({index, p.at.cell, normal});
     }
     if (kept && !near.walls.empty())
         keepSide(index);
     stood[index] = p.at;
+}
+
+// ---------------------------------------------------------------------------
+// gatherCords — once a step, after the walls near each particle are found:
+// which cords have walls near; one whose particles are not where the last
+// step left them (made since, or put elsewhere by the host) starts anew from
+// how it lies.
+// ---------------------------------------------------------------------------
+void ParticleWorld::gatherCords()
+{
+    corded.assign(points.size(), 0);
+    cordNext.assign(points.size(), -1);
+    cordLast.assign(points.size(), -1);
+    gape.resize(points.size(), 1.0f);
+    worst.resize(points.size(), 1.0f);
+    for (Cord &cord : cords)
+    {
+        for (size_t k = 0; k < cord.chain.size(); k++)
+        {
+            corded[cord.chain[k]] = 1;
+            cordNext[cord.chain[k]] = k + 1 < cord.chain.size() ? cord.chain[k + 1] : -1;
+            cordLast[cord.chain[k]] = k > 0 ? cord.chain[k - 1] : -1;
+        }
+        bool moved = cord.was.size() != cord.chain.size();
+        cord.near = false;
+        for (size_t k = 0; k < cord.chain.size(); k++)
+        {
+            const SpacePoint at = points[cord.chain[k]].at;
+            moved = moved || cord.was[k].cell != at.cell || cord.was[k].p.x != at.p.x || cord.was[k].p.y != at.p.y;
+            cord.near = cord.near || !nearby[cord.chain[k]].walls.empty();
+        }
+        if (!moved)
+            continue;
+        const bool made = cord.rest.empty();
+        cord.was.clear();
+        for (size_t k = 0; k < cord.chain.size(); k++)
+        {
+            cord.was.push_back(points[cord.chain[k]].at);
+            if (made && k + 1 < cord.chain.size())
+                cord.rest.push_back(towards(points[cord.chain[k]].at, points[cord.chain[k + 1]].at).length());
+        }
+    }
+}
+
+// wallsBy — the walls near a particle, in its chart now.
+const std::vector<NearWall> &ParticleWorld::wallsBy(int index)
+{
+    Nearby &near = nearby[index];
+    const Particle &p = points[index];
+    if (near.cell != p.at.cell)
+    {
+        near.cell = p.at.cell;
+        near.walls.clear();
+        space.wallsNear(p.at, p.radius + margin, near.walls);
+    }
+    return near.walls;
+}
+
+// ---------------------------------------------------------------------------
+// tightenCords — after the constraints: a cord with a link stretched past
+// GAPING, or pressed shorter than CLOSED, gone along once more, from its end
+// to its root and the next substep back: each such link brought to that
+// limit, and the speed at which it still opens (or closes) taken off. Once a
+// substep the constraints carry a haul only a few links on, so all of it was
+// taken by the one or two at the corner or the hand. By place, not as a
+// constraint's correction is, which adds to the velocity: solved so, twice a
+// substep, the limbs never came to rest (their fastest particle at 270
+// units/s and not 100, the step at twice the cost).
+// ---------------------------------------------------------------------------
+void ParticleWorld::tightenCords()
+{
+    rootwards = !rootwards;
+    for (const Cord &cord : cords)
+        for (size_t n = 0; cord.taut && n + 1 < cord.chain.size(); n++)
+        {
+            const size_t k = rootwards ? cord.chain.size() - 2 - n : n;
+            Particle &a = points[cord.chain[k]], &b = points[cord.chain[k + 1]];
+            Turn turn;
+            const bool same = a.at.cell == b.at.cell;
+            const Vec2 ab = towards(a.at, b.at, turn);
+            const float length = ab.length(), weight = a.inverseMass + b.inverseMass;
+            const float most = GAPING * cord.rest[k], least = CLOSED * cord.rest[k];
+            const float over = length > most ? length - most : length < least ? length - least : 0.0f;
+            if (over == 0.0f || length < 1e-6f || weight <= 0.0f)
+                continue;
+            const Vec2 nA = ab * (1.0f / length), nB = turnBy(nA, turn, same);
+            const float speed = b.velocity.dot(nB) - a.velocity.dot(nA);
+            const float parting = (over > 0.0f ? std::max(0.0f, speed) : std::min(0.0f, speed)) / weight;
+            a.velocity = a.velocity + nA * (parting * a.inverseMass);
+            b.velocity = b.velocity - nB * (parting * b.inverseMass);
+            place(a, nA * (over / weight * a.inverseMass));
+            place(b, nB * (-over / weight * b.inverseMass));
+        }
+}
+
+// ---------------------------------------------------------------------------
+// collideCords, pushOffCorners — each link of the cords (a straight way from
+// one particle to the next, as thick as they are) pushed off the walls'
+// corners it overlaps between its ends: out on the side of it the corner lay
+// on at the end of the last substep, its ends moved by their masses and their
+// shares of the point, and the speed into the corner taken off (no friction:
+// it slides round). Each half from its own end, by the walls found near that.
+// Then how far each link is stretched is measured, near a wall or not (gape,
+// worst, taut).
+// ---------------------------------------------------------------------------
+void ParticleWorld::collideCords()
+{
+    for (Cord &cord : cords)
+    {
+        if (cord.near)
+            for (size_t k = 0; k + 1 < cord.chain.size(); k++)
+            {
+                pushOffCorners(cord, k, k + 1);
+                pushOffCorners(cord, k + 1, k);
+            }
+        cord.taut = false;
+        worst[cord.chain[0]] = 1.0f;
+        for (size_t k = 0; k + 1 < cord.chain.size(); k++)
+        {
+            float &by = gape[cord.chain[k]];
+            by = towards(points[cord.chain[k]].at, points[cord.chain[k + 1]].at).length() / std::max(cord.rest[k], 1e-6f);
+            cord.taut = cord.taut || by > GAPING || by < CLOSED;
+            worst[cord.chain[0]] = std::max(worst[cord.chain[0]], by);
+        }
+    }
+}
+
+void ParticleWorld::pushOffCorners(const Cord &cord, size_t from, size_t to)
+{
+    const int ia = cord.chain[from], ib = cord.chain[to];
+    if (nearby[ia].walls.empty())
+        return;
+    Particle &a = points[ia], &b = points[ib];
+    const std::vector<NearWall> &walls = wallsBy(ia);
+    const int cell = a.at.cell;
+    for (size_t w = 0; w < 2 * walls.size() && a.at.cell == cell; w++)
+    {
+        const Vec2 corner = w % 2 ? walls[w / 2].b : walls[w / 2].a;
+        Turn turn;
+        const Vec2 link = towards(a.at, b.at, turn), way = corner - a.at.p;
+        const float lengthSq = link.lengthSq(), along = way.dot(link);
+        if (along <= 0.0f || along > 0.5f * lengthSq)
+            continue;
+        const float s = along / lengthSq, radius = a.radius + (b.radius - a.radius) * s;
+        const Vec2 off = link * s - way; // from the corner to the link
+        if (off.lengthSq() >= radius * radius)
+            continue;
+        const float wa = a.inverseMass * (1.0f - s), wb = b.inverseMass * s, weight = wa * (1.0f - s) + wb * s;
+        if (weight <= 0.0f)
+            continue;
+        // Which side of it the corner was on.
+        const Vec2 wasA = towards(a.at, cord.was[from]), wasB = towards(a.at, cord.was[to]);
+        Vec2 normal = perp(link) * (1.0f / std::sqrt(lengthSq));
+        if (cross(wasB - wasA, way - wasA) > 0.0f) // (it lay to the left: out to the right)
+            normal = normal * -1.0f;
+        const float lambda = (radius - off.dot(normal)) / weight;
+        const bool same = a.at.cell == b.at.cell;
+        const Vec2 normalB = turnBy(normal, turn, same);
+        const float speed = a.velocity.dot(normal) * (1.0f - s) + b.velocity.dot(normalB) * s;
+        if (speed < 0.0f)
+        {
+            a.velocity = a.velocity - normal * (speed * wa / weight);
+            b.velocity = b.velocity - normalB * (speed * wb / weight);
+        }
+        place(a, normal * (lambda * wa));
+        place(b, normalB * (lambda * wb));
+        if (a.at.cell == cell)
+            pressed.push_back({ia, cell, normal});
+        if (same && b.at.cell == cell)
+            pressed.push_back({ib, cell, normal});
+    }
+}
+
+// pinned — see the header.
+bool ParticleWorld::pinned(int particle, Vec2 n) const
+{
+    for (const Pressed &by : pressed)
+        if (by.particle == particle && by.cell == points[particle].at.cell && by.out.dot(n) < -PINNED)
+            return true;
+    return false;
+}
+
+// Whether the link from a to b (in particle index's chart) lies across a wall
+// near that particle that it did not lie across as it was.
+bool ParticleWorld::acrossWall(int index, Vec2 a, Vec2 b, Vec2 wasA, Vec2 wasB)
+{
+    for (const NearWall &wall : wallsBy(index))
+        if (crossesWall(a, b, wall) && !crossesWall(wasA, wasB, wall))
+            return true;
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// keepCords — at the end of the substep: a link left lying across a wall it
+// did not lie across before (what came after the walls pushed its ends to
+// either side of a corner) is put back as it was, stopped, and so is a
+// neighbour that crosses one with the other end put back, until none does;
+// then how each cord lies is kept. (All of one put back lies as it did: a
+// limb never gets across a wall by itself.)
+// ---------------------------------------------------------------------------
+void ParticleWorld::keepCords()
+{
+    for (Cord &cord : cords)
+    {
+        const size_t n = cord.chain.size();
+        cord.back.assign(n, 0);
+        auto putBack = [&](size_t k)
+        {
+            Particle &p = points[cord.chain[k]];
+            if (cord.back[k] || p.inverseMass <= 0.0f)
+                return false;
+            place(p, towards(p.at, cord.was[k]));
+            p.velocity = {0.0f, 0.0f};
+            cord.back[k] = 1;
+            return true;
+        };
+        for (bool again = cord.near; again;)
+        {
+            again = false;
+            for (size_t k = 0; k + 1 < n; k++)
+            {
+                const int ia = cord.chain[k], ib = cord.chain[k + 1];
+                if ((cord.back[k] && cord.back[k + 1]) || (nearby[ia].walls.empty() && nearby[ib].walls.empty()))
+                    continue;
+                const Particle &a = points[ia], &b = points[ib];
+                bool across = false;
+                for (const int i : {ia, ib})
+                {
+                    if (across || nearby[i].walls.empty())
+                        continue;
+                    const SpacePoint at = points[i].at;
+                    across = acrossWall(i, at.p + towards(at, a.at), at.p + towards(at, b.at),
+                                        at.p + towards(at, cord.was[k]), at.p + towards(at, cord.was[k + 1]));
+                }
+                if (across)
+                {
+                    const bool first = putBack(k), second = putBack(k + 1);
+                    again = again || first || second;
+                }
+            }
+        }
+        for (size_t k = 0; k < n; k++)
+            cord.was[k] = points[cord.chain[k]].at;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1343,6 +1706,10 @@ void ParticleWorld::collideParticles()
 {
     for (const auto &[i, j] : pairs)
     {
+        if (!cords.empty() && gape[i] > GAPING)
+            collideLinkParticle(i, j);
+        if (!cords.empty() && gape[j] > GAPING)
+            collideLinkParticle(j, i);
         Particle &a = points[i], &b = points[j];
         const float reach = a.radius + b.radius;
         const float wa = a.inverseMass, wb = b.inverseMass;
@@ -1373,6 +1740,57 @@ void ParticleWorld::collideParticles()
             b.velocity = b.velocity + nB * (closing * wb / (wa + wb));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// collideLinkParticle — a particle against a cord's link (from particle link
+// to the next) stretched so far that it could be driven in between the two:
+// pushed apart as two particles are, the link's ends by their shares of the
+// point, one pressed against a wall there not giving (pinned).
+// ---------------------------------------------------------------------------
+void ParticleWorld::collideLinkParticle(int link, int particle)
+{
+    const int next = cordNext[link];
+    if (next < 0 || next == particle)
+        return;
+    Particle &a = points[link], &b = points[next], &p = points[particle];
+    if (!space.flat && (a.at.cell != p.at.cell || a.at.cell != b.at.cell))
+    {
+        // (Far off: as collideParticles passes pairs over.)
+        const glm::vec3 d = space.position(p.at) - space.position(a.at), l = space.position(b.at) - space.position(a.at);
+        const float far = a.radius + p.radius + glm::length(l) * 1.05f;
+        if (glm::dot(d, d) >= far * far * 1.1f)
+            return;
+    }
+    Turn toB, toP;
+    const Vec2 ab = towards(a.at, b.at, toB), ap = towards(a.at, p.at, toP);
+    const float lengthSq = ab.lengthSq(), along = ap.dot(ab);
+    if (along <= 0.0f || along >= lengthSq)
+        return;
+    const float s = along / lengthSq, reach = a.radius + (b.radius - a.radius) * s + p.radius;
+    const Vec2 away = ap - ab * s; // from the link to the particle
+    const float distance = away.length();
+    if (distance >= reach || !meet(next, particle))
+        return;
+    const Vec2 normal = distance > 1e-6f ? away * (1.0f / distance) : perp(ab).normalized();
+    const Vec2 normalB = turnBy(normal, toB, a.at.cell == b.at.cell), normalP = turnBy(normal, toP, a.at.cell == p.at.cell);
+    const bool fast = p.inverseMass > 0.0f && (pinned(link, normal * -1.0f) || pinned(next, normalB * -1.0f));
+    const float wa = fast ? 0.0f : a.inverseMass * (1.0f - s), wb = fast ? 0.0f : b.inverseMass * s, wp = p.inverseMass;
+    const float w = wa * (1.0f - s) + wb * s + wp;
+    if (w <= 0.0f)
+        return;
+    const float push = (reach - distance) / w;
+    const float closing =
+        (a.velocity.dot(normal) * (1.0f - s) + b.velocity.dot(normalB) * s - p.velocity.dot(normalP)) / w;
+    if (closing > 0.0f)
+    {
+        a.velocity = a.velocity - normal * (closing * wa);
+        b.velocity = b.velocity - normalB * (closing * wb);
+        p.velocity = p.velocity + normalP * (closing * wp);
+    }
+    place(a, normal * (-push * wa));
+    place(b, normalB * (-push * wb));
+    place(p, normalP * (push * wp));
 }
 
 // ---------------------------------------------------------------------------

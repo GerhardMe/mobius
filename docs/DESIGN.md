@@ -93,6 +93,14 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   altogether. Something coming near, a velocity, a pull or a changed rest
   angle wakes it. Displaced's four hanging curtain halves were 480 of its 774
   constraints.
+- **A shape sleeps so too**, but only once slower than 0.02 units/s at its
+  farthest corner (a thing adrift goes on drifting while the eye can tell).
+  Its corners and the walls near them are kept from the step it fell asleep
+  in. Woken by anything awake and free near it, a solid that moves (one
+  standing by lets it sleep), a spring on it, a joint to something awake; and
+  by the host giving it any velocity at all (a current's push in one step is
+  small) or putting it elsewhere. Six still boxes: 0.039 → 0.002 ms a step
+  on open flat ground.
 - **Each correction changes the velocity directly** (Δ/h added), rather
   than velocity being taken as a difference of positions: at 32 substeps a
   particle moves hundredths of a unit a substep, and positions hundreds of
@@ -108,7 +116,13 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   i to k), pin. Each has a compliance (0 rigid); they can be removed (slots
   reused).
 - An angle is **unwrapped**, followed through ±π (or a squashed shape
-  turned inside out and stayed so); it has XPBD damping and a limit.
+  turned inside out and stayed so); it has XPBD damping and a limit. One
+  solving turns it at most half a radian (`TURN_MOST`): its correction moves
+  the particles straight along the gradients, so one far off made the joint
+  longer than it was, and more so each substep, until a limb pushed out of a
+  ball all at once lay strewn over the whole map (Displaced's caves, about
+  one 30 s swim in a hundred). The scenes never reach it but the creature
+  stacked at the hump's edge, which is thrown about either way.
 - **On a surface, compliance has a floor** (`SURFACE_DISTANCE_COMPLIANCE`
   1e-6, `SURFACE_ANGLE_COMPLIANCE` 1e-4). Where curvature leaves no shape
   that keeps all of a rigid body's constraints, rigid ones fight each
@@ -137,6 +151,32 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   side, and after the bodies' contacts put back where it stood (`keepSide`).
   Pushed off the wall as it lay, it was let through, then kept on the far
   side.
+- **A cord's links meet the walls** (`addCord`: a limb, a chain hauled by
+  something far heavier). With only its particles meeting them, two
+  neighbours came to lie on the two sides of a corner and the limb hung there
+  by the link between, drawn out to nine times its length by the head until
+  something gave way. So, each substep:
+  - a link is a capsule pushed off the walls' corners between its ends, on
+    the side it lay on at the last substep's end, without friction
+    (`pushOffCorners`): the limb slides round;
+  - at the end a link newly across a wall is put back as it was, and its
+    neighbours with it until none crosses (`keepCords`): a limb does not get
+    across a still wall, whatever pushes it. (A solid's cross-section, as a
+    door's, is met by its particles only.)
+  - a particle pressed against a wall does not give to a shape or a particle
+    that would drive it in (`pinned`): the heavy thing gives;
+  - what is thin or small is not driven in between two neighbours like a
+    wedge: a shape's corners always (`collideShapeLink`), a particle once the
+    link is past `GAPING` (`collideLinkParticle`);
+  - a limb hauled past `GAPING` (1.15) is gone along once more by place
+    (`tightenCords`), slips along the walls without friction, and bends past
+    its joints' limits rather than stretch; past `CAUGHT` (1.6) the shape its
+    root is joined to is held back at the root.
+
+  Away from walls and things, a limb swimming moves as before to the last
+  digit kept (Displaced's `--creature-trace`). A cord costs a measure of each
+  link a substep, and more only near walls (Displaced, four of 24 to 41
+  particles: 0.1–0.3 ms a frame of 3.5).
 - **Finding pairs:** once a step (`gatherNearby`), through a grid of cubes
   as wide as the farthest reach, each particle against the 27 cubes round
   it, in the order of a search of every pair, so contacts are solved in the

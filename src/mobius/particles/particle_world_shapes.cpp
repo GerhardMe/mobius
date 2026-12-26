@@ -254,7 +254,7 @@ void ParticleWorld::moveShapes(float h)
     for (size_t k = 0; k < shapeBodies.size(); k++)
     {
         Shape &s = shapeBodies[k];
-        if (s.gone)
+        if (s.gone || (anyAsleep && sleeping(s.body)))
             continue;
         const float slow = std::exp(-s.drag * h);
         if (s.inverseInertia > 0.0f)
@@ -367,7 +367,18 @@ void ParticleWorld::solveShapeJoint(Constraint &c, float h)
         return;
     const Vec2 n = d * (1.0f / length), nAt = turnBy(n, turn, p.at.cell == at.at.cell);
     const Hold hold = {c.c, at.arm, at.turn};
-    const float wp = p.inverseMass, denominator = wp + weightAt(hold, nAt) + c.compliance / (h * h);
+    const float ws = weightAt(hold, nAt);
+    if (ws > 0.0f && corded[c.a] && worst[c.a] > CAUGHT)
+    {
+        // (The limb caught: the shape held at its root, its speed away from
+        // there taken off.)
+        const float away = velocityAt(hold).dot(nAt);
+        pushAt(hold, nAt * -1.0f, length / ws);
+        if (away > 0.0f)
+            impulseAt(hold, nAt * -1.0f, away / ws);
+        return;
+    }
+    const float wp = p.inverseMass, denominator = wp + ws + c.compliance / (h * h);
     if (denominator <= 0.0f)
         return;
     const float lambda = length / denominator;
@@ -458,7 +469,7 @@ void ParticleWorld::collideShapes()
     for (size_t k = 0; k < shapeBodies.size(); k++)
     {
         const Shape &s = shapeBodies[k];
-        if (!s.gone && s.inverseMass + s.inverseInertia > 0.0f && (s.mask & WALLS))
+        if (!s.gone && s.inverseMass + s.inverseInertia > 0.0f && (s.mask & WALLS) && !sleeping(s.body))
             collideShapeWalls(static_cast<int>(k));
     }
     for (const auto &[k, i] : shapeParticles)
@@ -601,6 +612,10 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
     std::vector<Turn> turns(n);
     for (size_t c = 0; c < n; c++)
         to[c] = towards(p.at, near.corners[c].at, turns[c]);
+    if (cordNext[particle] >= 0 && meetsShape(shape, points[cordNext[particle]]))
+        if (collideShapeLink(shape, particle, cordNext[particle], to, turns))
+            for (size_t c = 0; c < n; c++) // (moved)
+                to[c] = towards(p.at, placedShape(shape).corners[c].at, turns[c]);
     float best = -INFINITY, bestS = 0.0f;
     int bestC = -1, bestNext = -1;
     bool inside = false;
@@ -635,7 +650,9 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
     const int end = bestS < 0.5f ? bestC : bestNext;
     const Hold hold = {shape, near.corners[bestC].arm + (near.corners[bestNext].arm - near.corners[bestC].arm) * bestS,
                        turns[end].inverse().after(near.corners[end].turn)};
-    const float wp = p.inverseMass, w = wp + weightAt(hold, normal);
+    // (A limb's between the shape and a wall: the shape gives way.)
+    const float ws = weightAt(hold, normal);
+    const float wp = ws > 0.0f && corded[particle] && pinned(particle, normal) ? 0.0f : p.inverseMass, w = wp + ws;
     if (w <= 0.0f)
         return;
     const float lambda = best / w;
@@ -648,6 +665,70 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
         p.velocity = p.velocity + normal * (wp * impulse);
         impulseAt(hold, normal * -1.0f, impulse);
     }
+}
+
+// ---------------------------------------------------------------------------
+// collideShapeLink — a cord's link from particle a to b (as thick as they
+// are) against the shape's corners (as a sees them: to, turns), as
+// pushOffCorners does the walls': the corner that lies deepest in between the
+// two pushed out on the side of the link it is on, the link's ends the other
+// way, by their masses and shares, the speed at which they close taken off. A
+// link pressed against a wall there does not give (pinned). Without it a claw
+// or a shard was driven in between two particles like a wedge, and their link
+// stretched round it.
+// ---------------------------------------------------------------------------
+bool ParticleWorld::collideShapeLink(int shape, int ia, int ib, const std::vector<Vec2> &to,
+                                     const std::vector<Turn> &turns)
+{
+    Particle &a = points[ia], &b = points[ib];
+    Turn turn;
+    const Vec2 link = towards(a.at, b.at, turn);
+    const float lengthSq = link.lengthSq();
+    if (lengthSq < 1e-12f)
+        return false;
+    float best = 0.0f, s = 0.0f;
+    int corner = -1;
+    for (size_t c = 0; c < to.size(); c++)
+    {
+        const float along = to[c].dot(link) / lengthSq;
+        if (along <= 0.0f || along >= 1.0f)
+            continue;
+        const float reach = a.radius + (b.radius - a.radius) * along + shapeBodies[shape].radius;
+        const float overlap = reach - (to[c] - link * along).length();
+        if (overlap > best)
+        {
+            best = overlap;
+            s = along;
+            corner = static_cast<int>(c);
+        }
+    }
+    if (corner < 0)
+        return false;
+    const Vec2 away = link * s - to[corner]; // from the corner to the link
+    const float distance = away.length();
+    const Vec2 normal = distance > 1e-6f ? away * (1.0f / distance) : perp(link).normalized();
+    const ShapePoint &point = shapeNear[shape].corners[corner];
+    const Hold hold = {shape, point.arm, turns[corner].inverse().after(point.turn)};
+    const Vec2 normalB = turnBy(normal, turn, a.at.cell == b.at.cell);
+    const float ws = weightAt(hold, normal);
+    const bool fast = ws > 0.0f && (pinned(ia, normal) || pinned(ib, normalB));
+    const float wa = fast ? 0.0f : a.inverseMass * (1.0f - s), wb = fast ? 0.0f : b.inverseMass * s;
+    const float w = wa * (1.0f - s) + wb * s + ws;
+    if (w <= 0.0f)
+        return false;
+    const float lambda = best / w;
+    const float closing =
+        (velocityAt(hold).dot(normal) - a.velocity.dot(normal) * (1.0f - s) - b.velocity.dot(normalB) * s) / w;
+    if (closing > 0.0f)
+    {
+        a.velocity = a.velocity + normal * (closing * wa);
+        b.velocity = b.velocity + normalB * (closing * wb);
+        impulseAt(hold, normal * -1.0f, closing);
+    }
+    place(a, normal * (lambda * wa));
+    place(b, normalB * (lambda * wb));
+    pushAt(hold, normal * -1.0f, lambda);
+    return true;
 }
 
 // ---------------------------------------------------------------------------

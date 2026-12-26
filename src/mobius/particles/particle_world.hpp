@@ -278,6 +278,15 @@ public:
         passing[b].push_back(a);
     }
 
+    // A cord: a chain of particles (each joined to the next) whose links meet
+    // the walls too, not only its particles: a wall's corner between two
+    // neighbours pushes the link off as a wall does a particle, on the side
+    // it lies on, so a limb hauled round a corner slides over it rather than
+    // hanging on it by one stretched link; and no link is left lying across
+    // a wall it did not lie across before (collideCords, keepCords). Its
+    // links' lengths are those it lies at when next stepped.
+    void addCord(const std::vector<int> &chain) { cords.push_back({chain, {}, {}, {}, false, false}); }
+
     // A spring (see above): its particle (-1: none), the point it pulls
     // towards and that point's velocity (units/s, in the particle's
     // chart; the point is moved along by it each substep), its stiffness
@@ -532,15 +541,20 @@ public:
     // The constraints, to read (a host drawing them).
     const std::vector<Constraint> &constraintList() const { return constraints; }
     int bodyCount() const { return bodies; }
-    // Lets a body of particles sleep (off unless asked for): once all of it
-    // has been slower than SLEEP_SPEED for SLEEP_TIME seconds, and nothing
-    // awake is joined to it or near enough to touch it within the step, it
-    // is stopped and left out of the step (findSleepers). It wakes as
-    // something comes near, as a host gives it a velocity, a pull or a rest
-    // angle WAKE_ANGLE from the one it fell asleep with.
+    // Lets a body sleep (off unless asked for): once all of it has been
+    // slower than SLEEP_SPEED (its shapes, at their farthest corner, than
+    // SHAPE_SLEEP_SPEED: a thing adrift goes on drifting while the eye can
+    // tell) for SLEEP_TIME seconds, and nothing awake is joined to it or
+    // near enough to touch it within the step, it is stopped and left out of
+    // the step (findSleepers). It wakes as something comes near, as a host
+    // gives it a velocity, a pull or a rest angle WAKE_ANGLE from the one it
+    // fell asleep with, or puts a shape of it elsewhere (a shape: any
+    // velocity at all, so what a current adds in one step is not lost).
     void setMaySleep(int body, bool may);
     bool sleeping(int body) const { return body >= 0 && body < static_cast<int>(asleep.size()) && asleep[body]; }
-    static constexpr float SLEEP_SPEED = 0.15f, SLEEP_TIME = 0.5f, WAKE_ANGLE = 2e-3f;
+    static constexpr float SLEEP_SPEED = 0.15f, SHAPE_SLEEP_SPEED = 0.02f, SLEEP_TIME = 0.5f, WAKE_ANGLE = 2e-3f;
+    // The most an angle constraint turns its joint in one solving (radians).
+    static constexpr float TURN_MOST = 0.5f;
     // The breaking of every body (setBreaking), by id.
     const std::vector<Breaking> &breakings() const { return breaking; }
 
@@ -611,7 +625,18 @@ private:
         std::vector<Nearby> walls;       // per corner
         std::vector<int> sideCell;       // per side
         std::vector<std::vector<Vec2>> sideCorners;
+        // Asleep: how it lay when the last step left it (moved by the host
+        // since, it wakes).
+        bool slept = false;
+        SpacePoint sleptAt;
+        Vec2 sleptAxis = {1.0f, 0.0f};
     };
+    // A shape's part of the above, but for its reach: its corners placed, and
+    // the walls near them (left as they are while it sleeps).
+    void gatherShape(int shape);
+    // Whether a shape its body's sleep left out of the last step is as that
+    // left it (not touched by the host since).
+    bool undisturbed(int shape) const;
     std::vector<ShapeNear> shapeNear;
     std::vector<std::pair<int, int>> shapeParticles, shapePairs;
     std::vector<NearWall> wallScratch;
@@ -681,6 +706,8 @@ private:
     std::vector<int> awakeConstraints;
     bool anyAsleep = false;
     void findSleepers(float h);
+    // Shapes newly asleep stopped, those newly awake given their walls.
+    void wakeShapes();
     // Each constraint's stacked word, once a step (markStacked): 1 while
     // its body's joins read far from their rests on average, 0 at ease.
     // The solver judges no breaking while the word is set: what a body
@@ -761,6 +788,63 @@ private:
     std::vector<SpacePoint> stood;
     bool stoodAt(int index, Vec2 &from);
     void keepSide(int index);
+    // The cords (addCord): their particles in order, where each was at the
+    // end of the last substep (no link newly across a wall), the links'
+    // lengths as made, which particles keepCords put back this substep,
+    // whether any wall is near it this step (else the walls are passed
+    // over), and whether a link of it was past GAPING or under CLOSED at the
+    // end of the last substep's walls (tightenCords).
+    struct Cord
+    {
+        std::vector<int> chain;
+        std::vector<SpacePoint> was;
+        std::vector<float> rest;
+        std::vector<char> back;
+        bool near = false, taut = false;
+    };
+    std::vector<Cord> cords;
+    // Per particle (gatherCords): whether it is of a cord, the next one of it
+    // and the one before (-1: none); how far its link on to the next is
+    // stretched (1: at rest); and, a cord's first particle only, the most
+    // stretched of its links.
+    std::vector<uint8_t> corded;
+    std::vector<int> cordNext, cordLast;
+    std::vector<float> gape, worst;
+    // Past GAPING a link is tightened again (tightenCords), guarded against
+    // what could be driven in between its ends (collideLinkParticle), and
+    // slides along walls and bends as far as it must (hauledTaut); under
+    // CLOSED it is held open (two particles on one spot made a kink the limb
+    // crossed itself in). Past CAUGHT the shape the cord's root is joined to
+    // is held back by it (solveShapeJoint): a head thousands of times a
+    // limb's weight drew one caught fast out like gum.
+    static constexpr float GAPING = 1.15f, CLOSED = 0.7f, CAUGHT = 1.6f;
+    // Whether a link at this particle is past GAPING.
+    bool hauledTaut(int particle) const
+    {
+        return corded[particle] && (gape[particle] > GAPING || (cordLast[particle] >= 0 && gape[cordLast[particle]] > GAPING));
+    }
+    // A cord's particle pressed against a wall this substep (collideWalls,
+    // pushOffCorners): the way out of it, in its chart then; and whether one
+    // is so pressed that a push along n (its chart) would drive it into the
+    // wall (the cosine between past PINNED): it does not give, what pushes it
+    // does (a heavy head or ball squeezed it through, or its links apart).
+    struct Pressed
+    {
+        int particle, cell;
+        Vec2 out;
+    };
+    std::vector<Pressed> pressed;
+    static constexpr float PINNED = 0.5f;
+    bool pinned(int particle, Vec2 n) const;
+    bool rootwards = false; // (tightenCords' way this substep)
+    void gatherCords();
+    void tightenCords();
+    void collideCords();
+    void pushOffCorners(const Cord &cord, size_t from, size_t to);
+    void collideLinkParticle(int link, int particle);
+    void keepCords();
+    const std::vector<NearWall> &wallsBy(int index);
+    bool acrossWall(int index, Vec2 a, Vec2 b, Vec2 wasA, Vec2 wasB);
     void collideParticles();
     // The walls' corners within reach of p (in its chart), into out (the
     // ends of the walls wallsNear gives that lie within reach).
@@ -799,6 +883,7 @@ private:
     void collideShapes();
     void collideShapeWalls(int shape);
     void collideShapeParticle(int shape, int particle);
+    bool collideShapeLink(int shape, int a, int b, const std::vector<Vec2> &to, const std::vector<Turn> &turns);
     void collideShapeShape(int a, int b);
     // Whether a shape meets a particle, or another shape (the filters as
     // meet's).
