@@ -666,7 +666,7 @@ void ParticleWorld::gatherNearby(float stepTime)
 }
 
 // ---------------------------------------------------------------------------
-// gatherShape, undisturbed — see the header. A shape's corners' walls, and
+// gatherShape, regatherShape, undisturbed — see the header. A shape's corners' walls, and
 // its sides' walls' corners (from the side's first corner, as far as the side
 // and its thickness, and twice the margin).
 // ---------------------------------------------------------------------------
@@ -678,6 +678,9 @@ void ParticleWorld::gatherShape(int shape)
     near.walls.assign(n, {});
     near.sideCell.assign(n, -1);
     near.sideCorners.assign(n, {});
+    near.whole.cell = -1;
+    near.gatheredAt = s.at;
+    near.gatheredAxis = s.axis;
     if (s.gone || s.inverseMass + s.inverseInertia <= 0.0f || !(s.mask & WALLS))
         return;
     for (size_t c = 0; c < n; c++)
@@ -693,6 +696,21 @@ void ParticleWorld::gatherShape(int shape)
             near.sideCell[c] = near.corners[c].at.cell;
             cornersNear(near.corners[c].at, side + s.radius + 2.0f * margin, near.sideCorners[c]);
         }
+}
+
+// regatherShape — hauled faster within a step than it was at its start, it
+// left the walls found for it behind, and went through those it came to.
+void ParticleWorld::regatherShape(int shape)
+{
+    const Shape &s = shapeBodies[shape];
+    const ShapeNear &near = shapeNear[shape];
+    float gone;
+    if (near.gatheredAt.cell == s.at.cell)
+        gone = (s.at.p - near.gatheredAt.p).length() + near.reach * (s.axis - near.gatheredAxis).length();
+    else
+        gone = glm::length(space.position(s.at) - space.position(near.gatheredAt));
+    if (gone > margin)
+        gatherShape(shape);
 }
 
 bool ParticleWorld::undisturbed(int shape) const
@@ -742,7 +760,7 @@ bool ParticleWorld::meet(int i, int j) const
 // velocities as they go: shift), then the walls' bounce; the shapes and
 // solids moved with the particles, their contacts after the particles'. The
 // cords' links tightened after the constraints, off the walls' corners after
-// their particles, and kept from lying across a wall last.
+// their particles, and kept from lying across a wall last, and the shapes too.
 // ---------------------------------------------------------------------------
 void ParticleWorld::substep(float h, float ahead)
 {
@@ -775,6 +793,8 @@ void ParticleWorld::substep(float h, float ahead)
             !sleeping(points[i].body))
             keepSide(static_cast<int>(i));
     keepCords();
+    if (!shapeBodies.empty())
+        keepShapes();
     if (!obstacles.empty() && space.flat)
         collideObstacles(ahead);
     bounce();
@@ -1316,7 +1336,7 @@ void ParticleWorld::solvePin(const Constraint &c, float h)
 }
 
 // Whether the way from `from` to `to` crosses the wall.
-static bool crossesWall(Vec2 from, Vec2 to, const NearWall &wall)
+bool ParticleWorld::crossesWall(Vec2 from, Vec2 to, const NearWall &wall)
 {
     const Vec2 side = wall.b - wall.a, way = to - from;
     return cross(side, from - wall.a) * cross(side, to - wall.a) < 0.0f &&

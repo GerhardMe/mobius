@@ -625,6 +625,18 @@ private:
         std::vector<Nearby> walls;       // per corner
         std::vector<int> sideCell;       // per side
         std::vector<std::vector<Vec2>> sideCorners;
+        std::vector<Vec2> pressed;       // the ways the walls last pushed it, in the middle's chart
+        int pressedCell = -1;            // (which chart)
+        Nearby whole;                    // the walls near all of it, in its middle's chart
+        // Where it was, and how turned, when its walls were gathered.
+        SpacePoint gatheredAt;
+        Vec2 gatheredAxis = {1.0f, 0.0f};
+        // How it lay at the end of the last substep (cell -1: not yet), and
+        // its corners then (keepShapes).
+        SpacePoint wasAt{-1, {0.0f, 0.0f}};
+        Vec2 wasAxis = {1.0f, 0.0f};
+        float wasHand = 1.0f;
+        std::vector<SpacePoint> wasCorners;
         // Asleep: how it lay when the last step left it (moved by the host
         // since, it wakes).
         bool slept = false;
@@ -634,6 +646,22 @@ private:
     // A shape's part of the above, but for its reach: its corners placed, and
     // the walls near them (left as they are while it sleeps).
     void gatherShape(int shape);
+    // The same again once it has gone further than the margin since.
+    void regatherShape(int shape);
+    // Whether a point (an offset from a shape's middle, in the middle's
+    // chart) is inside an outline of its corners as they are placed; and the
+    // walls near the whole of it, in its middle's chart.
+    bool insideShape(const ShapeNear &near, Vec2 offset) const;
+    const std::vector<NearWall> &wallsRound(int shape);
+    // The walls' corners inside a shape pushed out of it; and, at the end of
+    // a substep, a shape left newly across a wall put back as it lay.
+    void pushCornersOut(int shape);
+    bool shapeCrossed(int shape);
+    void keepShapes();
+    // Whether a wall pushed the shape the other way when they last met.
+    bool shapePressed(int shape, Vec2 way) const;
+    // Whether the way between two points of a chart crosses a wall of it.
+    static bool crossesWall(Vec2 from, Vec2 to, const NearWall &wall);
     // Whether a shape its body's sleep left out of the last step is as that
     // left it (not touched by the host since).
     bool undisturbed(int shape) const;

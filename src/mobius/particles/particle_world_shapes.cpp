@@ -368,12 +368,16 @@ void ParticleWorld::solveShapeJoint(Constraint &c, float h)
     const Vec2 n = d * (1.0f / length), nAt = turnBy(n, turn, p.at.cell == at.at.cell);
     const Hold hold = {c.c, at.arm, at.turn};
     const float ws = weightAt(hold, nAt);
-    if (ws > 0.0f && corded[c.a] && worst[c.a] > CAUGHT)
+    if (ws > 0.0f && corded[c.a] && worst[c.a] > CAUGHT && !shapePressed(c.c, turnBack(nAt * -1.0f, at.turn, false)))
     {
         // (The limb caught: the shape held at its root, its speed away from
-        // there taken off.)
+        // there taken off; drawn there by at most its thickness a substep,
+        // what its contacts with the walls can answer: all the way at once,
+        // a head was hauled in over a wall's corner. Not against a wall it is
+        // pressed on: the limb gives then, or the two held each other there
+        // for good.)
         const float away = velocityAt(hold).dot(nAt);
-        pushAt(hold, nAt * -1.0f, length / ws);
+        pushAt(hold, nAt * -1.0f, std::min(length, shapeBodies[c.c].radius) / ws);
         if (away > 0.0f)
             impulseAt(hold, nAt * -1.0f, away / ws);
         return;
@@ -492,6 +496,10 @@ void ParticleWorld::collideShapes()
 // ---------------------------------------------------------------------------
 void ParticleWorld::collideShapeWalls(int shape)
 {
+    shapeNear[shape].pressed.clear();
+    shapeNear[shape].pressedCell = shapeBodies[shape].at.cell;
+    regatherShape(shape);
+    pushCornersOut(shape);
     static constexpr float SLOW = 2.0f; // units/s: as bounce's
     const float radius = shapeBodies[shape].radius;
     const size_t n = placedShape(shape).corners.size();
@@ -527,6 +535,7 @@ void ParticleWorld::collideShapeWalls(int shape)
             if (w <= 0.0f)
                 continue;
             const float push = radius - distance;
+            shapeNear[shape].pressed.push_back(turnBack(normal, hold.turn, false));
             const float before = velocityAt(hold).dot(normal);
             pushAt(hold, normal, push / w);
             // The speed into the wall: bounced, or taken off.
@@ -583,12 +592,184 @@ void ParticleWorld::collideShapeWalls(int shape)
                 if (w <= 0.0f)
                     continue;
                 const float into = velocityAt(hold).dot(normal);
+                shapeNear[shape].pressed.push_back(turnBack(normal, hold.turn, false));
                 pushAt(hold, normal, (radius - distance) / w);
                 if (into < 0.0f)
                     impulseAt(hold, normal, -into / w);
                 break; // moved: its other corners next substep
             }
         }
+}
+
+// shapePressed — see the header.
+bool ParticleWorld::shapePressed(int shape, Vec2 way) const
+{
+    const ShapeNear &near = shapeNear[shape];
+    if (near.pressedCell != shapeBodies[shape].at.cell)
+        return false;
+    for (const Vec2 n : near.pressed)
+        if (n.dot(way) < -PINNED)
+            return true;
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// insideShape, wallsRound — see the header. (Even-odd, over the corners'
+// arms.) The walls are found again when the middle is in another chart.
+// ---------------------------------------------------------------------------
+bool ParticleWorld::insideShape(const ShapeNear &near, Vec2 offset) const
+{
+    bool inside = false;
+    for (size_t l = 0; l + 1 < near.loopStart.size(); l++)
+        for (int i = near.loopStart[l], j = near.loopStart[l + 1] - 1; i < near.loopStart[l + 1]; j = i++)
+        {
+            const Vec2 a = near.corners[i].arm - offset, b = near.corners[j].arm - offset;
+            if ((a.y > 0.0f) != (b.y > 0.0f) && 0.0f < (b.x - a.x) * -a.y / (b.y - a.y) + a.x)
+                inside = !inside;
+        }
+    return inside;
+}
+
+const std::vector<NearWall> &ParticleWorld::wallsRound(int shape)
+{
+    ShapeNear &near = shapeNear[shape];
+    const SpacePoint &at = shapeBodies[shape].at;
+    if (near.whole.cell != at.cell)
+    {
+        near.whole.cell = at.cell;
+        near.whole.walls.clear();
+        space.wallsNear(at, near.reach + margin, near.whole.walls);
+    }
+    return near.whole.walls;
+}
+
+// ---------------------------------------------------------------------------
+// pushCornersOut — a wall's corner inside the shape's outline pushed out
+// through its nearest side, by at most the shape's thickness a substep, the
+// speed further in taken off: the contacts of the sides (collideShapeWalls)
+// push a corner off the way it lies, so one past a side by more than the
+// thickness was let be, and one just past it pushed on in. A shape put down
+// over a wall's corner gets off it by this, unless as much of the wall pushes
+// it the other way; one that moves is kept from getting there (keepShapes).
+// ---------------------------------------------------------------------------
+void ParticleWorld::pushCornersOut(int shape)
+{
+    const float radius = shapeBodies[shape].radius;
+    const int cell = shapeBodies[shape].at.cell;
+    const std::vector<NearWall> &walls = wallsRound(shape);
+    for (size_t w = 0; w < 2 * walls.size() && shapeBodies[shape].at.cell == cell; w++)
+    {
+        const ShapeNear &near = placedShape(shape);
+        const Vec2 corner = (w % 2 ? walls[w / 2].b : walls[w / 2].a) - shapeBodies[shape].at.p;
+        if (corner.lengthSq() >= near.reach * near.reach || !insideShape(near, corner))
+            continue;
+        Vec2 way = {0.0f, 0.0f}; // from its nearest side to the corner
+        float least = INFINITY;
+        for (size_t l = 0; l + 1 < near.loopStart.size(); l++)
+            for (int i = near.loopStart[l], j = near.loopStart[l + 1] - 1; i < near.loopStart[l + 1]; j = i++)
+            {
+                const Vec2 from = corner - Vec2::closestPointOnSegment(corner, near.corners[i].arm, near.corners[j].arm);
+                if (from.lengthSq() < least)
+                {
+                    least = from.lengthSq();
+                    way = from;
+                }
+            }
+        const float distance = way.length();
+        if (distance < 1e-6f)
+            continue;
+        const Vec2 normal = way * (1.0f / distance);
+        const Hold hold = {shape, corner, {}};
+        const float weight = weightAt(hold, normal);
+        if (weight <= 0.0f)
+            continue;
+        const float into = velocityAt(hold).dot(normal);
+        pushAt(hold, normal, std::min(radius, distance + radius) / weight);
+        if (into < 0.0f)
+            impulseAt(hold, normal, -into / weight);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// shapeCrossed, keepShapes — at the end of the substep: a shape left lying
+// across a wall it did not lie across before (hauled, or pushed by another,
+// further in a substep than its thickness) is put back as it lay, stopped:
+// whether a corner of its outline has gone through a wall, or a wall's
+// corner in through its outline. Then how it lies is kept. (One put
+// elsewhere by the host, further than anything solved moves it, is taken as
+// it lies.)
+// ---------------------------------------------------------------------------
+bool ParticleWorld::shapeCrossed(int shape)
+{
+    ShapeNear &near = placedShape(shape);
+    const Shape &s = shapeBodies[shape];
+    for (size_t c = 0; c < near.corners.size(); c++)
+    {
+        const SpacePoint &at = near.corners[c].at;
+        Nearby &by = near.walls[c];
+        if (by.cell != at.cell)
+        {
+            by.cell = at.cell;
+            by.walls.clear();
+            space.wallsNear(at, s.radius + margin, by.walls);
+        }
+        if (by.walls.empty())
+            continue;
+        const Vec2 from = at.p + towards(at, near.wasCorners[c]);
+        for (const NearWall &wall : by.walls)
+            if (crossesWall(from, at.p, wall))
+                return true;
+    }
+    const std::vector<NearWall> &walls = wallsRound(shape);
+    for (size_t w = 0; w < 2 * walls.size(); w++)
+    {
+        const Vec2 corner = w % 2 ? walls[w / 2].b : walls[w / 2].a, offset = corner - s.at.p;
+        if (offset.lengthSq() >= near.reach * near.reach || !insideShape(near, offset))
+            continue;
+        // (Where it was, in the shape's own frame, laid out as it lies now.)
+        const Vec2 was = towards(near.wasAt, {s.at.cell, corner});
+        const Vec2 own = {was.dot(near.wasAxis), near.wasHand * was.dot(perp(near.wasAxis))};
+        if (!insideShape(near, s.axis * own.x + perp(s.axis) * (s.hand * own.y)))
+            return true;
+    }
+    return false;
+}
+
+void ParticleWorld::keepShapes()
+{
+    for (size_t k = 0; k < shapeBodies.size(); k++)
+    {
+        Shape &s = shapeBodies[k];
+        if (s.gone || s.inverseMass + s.inverseInertia <= 0.0f || !(s.mask & WALLS) || (anyAsleep && sleeping(s.body)))
+            continue;
+        regatherShape(static_cast<int>(k));
+        ShapeNear &near = placedShape(static_cast<int>(k));
+        bool known = near.wasAt.cell >= 0 && near.wasCorners.size() == near.corners.size();
+        if (known && near.wasAt.cell != s.at.cell)
+        {
+            const glm::vec3 d = space.position(near.wasAt) - space.position(s.at);
+            const float far = 8.0f * (s.radius + margin);
+            known = glm::dot(d, d) < far * far;
+        }
+        else if (known)
+            known = (near.wasAt.p - s.at.p).length() < 8.0f * (s.radius + margin);
+        if (known && shapeCrossed(static_cast<int>(k)))
+        {
+            s.at = near.wasAt;
+            s.axis = near.wasAxis;
+            s.hand = near.wasHand;
+            s.velocity = {0.0f, 0.0f};
+            s.spin = 0.0f;
+            near.placed = false;
+            placedShape(static_cast<int>(k));
+        }
+        near.wasAt = s.at;
+        near.wasAxis = s.axis;
+        near.wasHand = s.hand;
+        near.wasCorners.resize(near.corners.size());
+        for (size_t c = 0; c < near.corners.size(); c++)
+            near.wasCorners[c] = near.corners[c].at;
+    }
 }
 
 // ---------------------------------------------------------------------------

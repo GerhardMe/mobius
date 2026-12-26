@@ -171,7 +171,11 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
   - a limb hauled past `GAPING` (1.15) is gone along once more by place
     (`tightenCords`), slips along the walls without friction, and bends past
     its joints' limits rather than stretch; past `CAUGHT` (1.6) the shape its
-    root is joined to is held back at the root.
+    root is joined to is held back at the root, drawn there by at most its
+    thickness a substep (drawn all the way at once, a head pressed on a
+    wall's corner was hauled in over it), and not against a wall it is
+    pressed on, where the limb gives as any (`shapePressed`: else a head in an
+    alcove and its arm, taut round the post, held each other there for good).
 
   Away from walls and things, a limb swimming moves as before to the last
   digit kept (Displaced's `--creature-trace`). A cord costs a measure of each
@@ -223,6 +227,20 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`):
   most (each corner seen from there, the sides straight in its chart).
   Candidates: the shapes against every particle and shape by their 3D
   distance within reach, once a step.
+- **A shape keeps to its side of the walls.** Its sides are only as thick as
+  its radius: hauled further than that in a substep, a wall's corner was
+  inside the outline, the contacts pushed it no way or further in, and the
+  shape stayed on the wall for good (Displaced's head, in a narrow alcove).
+  So at the end of each substep a shape newly across a wall is put back as
+  it lay, stopped (`keepShapes`: a corner of its outline gone through a
+  wall, or a wall's corner in through its outline), and its walls are found again
+  once it has gone further than the margin within the step
+  (`regatherShape`). A box of 12 thrown at a post at up to 900 units/s, or
+  hauled at it, 288 ways: 120 across it before, none now. One put down
+  across a wall's corner is pushed off through its nearest side, at most its
+  radius a substep (`pushCornersOut`): about half such boxes get off a post
+  of 4 under them, the others are pushed all ways at once. (Still walls
+  only, not a solid's cross-section.)
 - **Joined to particles** (`addShapeJoint`, `addShapeAngle`: a limb's root
   held at a point of a head, and its root joint's angle against the
   shape's far corner): XPBD constraints with one end a point of the shape,
