@@ -1107,6 +1107,17 @@ void ParticleWorld::findIslands()
 // ---------------------------------------------------------------------------
 void ParticleWorld::pullSprings(float h)
 {
+    // The opposite of what pulled a thing at `at`, on the spring's shape.
+    auto pushBack = [&](const Spring &s, SpacePoint at, Vec2 impulse)
+    {
+        if (s.reactionShape < 0)
+            return;
+        Shape &back = shapeBodies[s.reactionShape];
+        if (back.gone || (impulse.x == 0.0f && impulse.y == 0.0f))
+            return;
+        const Vec2 there = at.cell == back.at.cell ? impulse : space.carried(at, back.at, impulse);
+        back.velocity = back.velocity - there * back.inverseMass;
+    };
     for (Spring &s : springs)
     {
         if (s.shape >= 0)
@@ -1121,7 +1132,10 @@ void ParticleWorld::pullSprings(float h)
                 if (size > s.maxForce)
                     force = force * (s.maxForce / size);
                 if (size > 0.0f)
+                {
                     impulseAt(hold, force * (1.0f / force.length()), force.length() * h);
+                    pushBack(s, at.at, force * h);
+                }
                 shape.spin *= std::exp(-s.turnDamping * shape.inverseInertia * h);
                 if (s.steady)
                     shape.spin = 0.0f;
@@ -1139,6 +1153,7 @@ void ParticleWorld::pullSprings(float h)
             if (size > s.maxForce)
                 force = force * (s.maxForce / size);
             p.velocity = p.velocity + force * (p.inverseMass * h);
+            pushBack(s, p.at, force * h);
             if (s.reaction >= 0)
             {
                 Particle &r = points[s.reaction];

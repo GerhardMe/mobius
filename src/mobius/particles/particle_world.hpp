@@ -304,9 +304,12 @@ public:
     // spin slowed by turnDamping (torque per rad/s: a hold of some size, not
     // a pin, which would let it spin on for ever); steady: its spin held at
     // none (a shape held whole: dragged without turning).
+    // The opposite force may go to a shape too (reactionShape: its velocity
+    // alone, not its spin): a body whose own limb pulls does not tow itself
+    // by what the limb holds against it.
     struct Spring
     {
-        int particle = -1, reaction = -1;
+        int particle = -1, reaction = -1, reactionShape = -1;
         SpacePoint target;
         Vec2 targetVelocity = {0.0f, 0.0f};
         float stiffness = 0.0f, damping = 0.0f, maxForce = 0.0f;
