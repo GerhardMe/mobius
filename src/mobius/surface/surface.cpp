@@ -744,13 +744,15 @@ void Surface::fillRegion(const Place &centre, const std::vector<Place> &boundary
     if (boundary.size() < 3)
         return;
     // The chart: the triangles round centre unfolded flat into its own
-    // (unfold), out past the boundary.
+    // (unfold), out past the boundary, and past the corners of the triangles
+    // it touches: a shape far smaller than they are, laid across a side of
+    // one, else lay in a triangle whose corners the chart did not reach.
     const glm::vec3 middle = position(centre);
     float far = 0.0f;
     for (const Place &p : boundary)
         far = std::max(far, glm::length(position(p) - middle));
     std::vector<Vector2> vertexAt;
-    for (const Vec2 q : unfold(centre, 2.0f * far + 50.0f))
+    for (const Vec2 q : unfold(centre, 2.0f * far + 50.0f + 2.0f * longestSide))
         vertexAt.push_back(Vector2{q.x, q.y});
     // The region filled through a chart (each vertex's place in it); false
     // where the boundary crosses itself there (the chart folded it), so the
