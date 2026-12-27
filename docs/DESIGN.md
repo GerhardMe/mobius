@@ -417,7 +417,14 @@ sides, neighbours and frame in one record):
   units). The turn likewise (none, the side's, or from the two planes'
   axes).
 - `wallsNear`: the triangles round p unfolded into its chart while their
-  sides are within reach, their walls (and open edges) brought along.
+  sides are within reach, their walls (and open edges) brought along. A
+  wall is first looked at as it is filed, by its corner weights, against the
+  box the reach makes in them, and only one that meets it is laid out and
+  measured: in Displaced's flask (481 walls in the start's triangle, 900
+  wide) each of the creature's 143 particles measured every one, 4.2 µs a
+  question; so it is 0.6, the walls found the same to the bit. (Boxes round
+  every 16 walls, kept by triangle, gave 0.16, but must be made anew
+  whenever walls are filed: not worth a wall missed for one kept too long.)
 - **Links.** Each join keeps how its other particles' charts lie in the one
   it measures from (`ChartLink`), worked out again only when one of them is
   in another triangle (about 0.35% of its measures).

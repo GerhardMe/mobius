@@ -352,6 +352,16 @@ Vec2 SurfaceParticleSpace::between(SpacePoint a, SpacePoint b, Turn &turn, const
     }
 }
 
+// ---------------------------------------------------------------------------
+// wallsNear — see the header. A large triangle can hold hundreds of walls
+// (Displaced's flask, its triangles 900 wide: 481 round the start) and each
+// particle asks for a few of them, so a wall is first looked at as it is
+// filed, by its ends' corner weights: the reach round p is a box in those
+// weights, and a wall wholly beside that box lies farther off than the reach.
+// Only the others are laid into p's chart and measured, as all once were: the
+// same walls, in the same order, to the bit. Nothing is kept from one question
+// to the next (the walls may be filed anew between two).
+// ---------------------------------------------------------------------------
 void SurfaceParticleSpace::wallsNear(SpacePoint p, float reach, std::vector<NearWall> &out) const
 {
     // A triangle unfolded into p's chart: a point q of its chart lands at
@@ -378,10 +388,33 @@ void SurfaceParticleSpace::wallsNear(SpacePoint p, float reach, std::vector<Near
         const Unfolded u = queue[head++];
         const MeshCell &chart = cells[u.triangle];
         auto place = [&](Vec2 q) { return u.turn.apply(q) + u.shift; };
-        for (int w = walls.start.empty() ? 0 : walls.start[u.triangle];
-             !walls.start.empty() && w < walls.start[u.triangle + 1]; w++)
+        const int first = walls.start.empty() ? 0 : walls.start[u.triangle];
+        const int end = walls.start.empty() ? 0 : walls.start[u.triangle + 1];
+        // The reach round p in this triangle's corner weights (a step of the
+        // chart changes weight 1 by at most corner 2's length over the
+        // determinant, weight 2 by corner 1's). A hair wider than the reach,
+        // by the size of the numbers it is worked out from, so that rounding
+        // leaves out no wall the measuring would take; all of the weights
+        // where the triangle has no area.
+        Vec2 lo = {-INFINITY, -INFINITY}, hi = {INFINITY, INFINITY};
+        if (first < end && chart.inverseDet != 0.0f)
+        {
+            static constexpr float HAIR = 1e-4f;
+            const Vec2 c1 = chart.corner[1], c2 = chart.corner[2], q = u.turn.undo(p.p - u.shift);
+            const float l1 = c1.length(), l2 = c2.length();
+            const float wide = reach + HAIR * (reach + p.p.length() + u.shift.length() + l1 + l2);
+            const Vec2 at = {(q.x * c2.y - q.y * c2.x) * chart.inverseDet, (c1.x * q.y - c1.y * q.x) * chart.inverseDet};
+            const Vec2 half = Vec2{l2, l1} * (wide * std::fabs(chart.inverseDet));
+            lo = at - half;
+            hi = at + half;
+        }
+        for (int w = first; w < end; w++)
         {
             const SurfaceWalls::Wall &wall = walls.walls[w];
+            // (Without a branch for each side: most walls are beside it.)
+            if ((std::max(wall.a.x, wall.b.x) < lo.x) | (std::min(wall.a.x, wall.b.x) > hi.x) |
+                (std::max(wall.a.y, wall.b.y) < lo.y) | (std::min(wall.a.y, wall.b.y) > hi.y))
+                continue;
             const Vec2 a = place(chart.corner[1] * wall.a.x + chart.corner[2] * wall.a.y);
             const Vec2 b = place(chart.corner[1] * wall.b.x + chart.corner[2] * wall.b.y);
             if (Vec2::distToSegment(p.p, a, b) <= reach)
