@@ -201,7 +201,41 @@ ParticleWorld::ShapeNear &ParticleWorld::placedShape(int shape)
     }
     near.loopStart.push_back(static_cast<int>(near.corners.size()));
     near.placed = true;
+    if (before.size() != near.corners.size())
+        near.hops++;
+    else
+    {
+        float farthest = 0.0f;
+        for (size_t c = 0; c < before.size(); c++)
+            near.movedOn(before[c].at, near.corners[c].at, farthest);
+        near.travelled += std::sqrt(farthest);
+    }
     return near;
+}
+
+// ---------------------------------------------------------------------------
+// movedOn, forgetApart — see the header. farthest: the square of the farthest any
+// corner went in this move, so far.
+// ---------------------------------------------------------------------------
+void ParticleWorld::ShapeNear::movedOn(const SpacePoint &from, const SpacePoint &to, float &farthest)
+{
+    if (from.cell != to.cell)
+        hops++;
+    else
+        farthest = std::max(farthest, (to.p - from.p).lengthSq());
+}
+
+void ParticleWorld::forgetApart()
+{
+    for (ShapeNear &near : shapeNear)
+    {
+        near.travelled = 0.0f;
+        near.hops = 0;
+    }
+    particlesApart.assign(shapeParticles.size(), {});
+    shapesApart.resize(shapePairs.size());
+    for (ShapesApart &apart : shapesApart)
+        apart.hops = -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -316,12 +350,16 @@ void ParticleWorld::pushAt(const Hold &h, Vec2 n, float lambda)
         near.placed = false;
         return;
     }
+    float farthest = 0.0f;
     for (ShapePoint &c : near.corners)
     {
         const Vec2 step = move + perp(c.arm) * turn;
+        const SpacePoint was = c.at;
         c.at = space.move(c.at, turnBy(step, c.turn, false));
         c.arm = turned(c.arm, turn);
+        near.movedOn(was, c.at, farthest);
     }
+    near.travelled += std::sqrt(farthest);
 }
 
 void ParticleWorld::impulseAt(const Hold &h, Vec2 n, float impulse)
@@ -476,10 +514,10 @@ void ParticleWorld::collideShapes()
         if (!s.gone && s.inverseMass + s.inverseInertia > 0.0f && (s.mask & WALLS) && !sleeping(s.body))
             collideShapeWalls(static_cast<int>(k));
     }
-    for (const auto &[k, i] : shapeParticles)
-        collideShapeParticle(k, i);
-    for (const auto &[a, b] : shapePairs)
-        collideShapeShape(a, b);
+    for (size_t k = 0; k < shapeParticles.size(); k++)
+        collideShapeParticle(shapeParticles[k].first, shapeParticles[k].second, particlesApart[k]);
+    for (size_t k = 0; k < shapePairs.size(); k++)
+        collideShapeShape(shapePairs[k].first, shapePairs[k].second, shapesApart[k]);
 }
 
 // ---------------------------------------------------------------------------
@@ -782,21 +820,53 @@ void ParticleWorld::keepShapes()
 // particle whose middle is inside the outline is pushed out through its
 // nearest side (pushed off that side the way it lay, one hauled in past it
 // was driven on through the shape), by at most its reach a substep.
+//
+// Measuring takes every corner of the outline, and a creature among rocks has
+// some hundred particles by some hundred corners: so one found outside, and
+// clear of every side (its cord's link too, of every corner), is let be until it
+// and the outline together have moved as far as it was clear (apart). It could
+// not have touched before, nor come inside: it would have had to cross a side.
 // ---------------------------------------------------------------------------
-void ParticleWorld::collideShapeParticle(int shape, int particle)
+void ParticleWorld::collideShapeParticle(int shape, int particle, ParticleApart &apart)
 {
     Particle &p = points[particle];
     const ShapeNear &near = placedShape(shape);
+    const int after = cordNext[particle];
+    if (apart.by > 0.0f && apart.hops == near.hops && apart.at.cell == p.at.cell &&
+        (after < 0 || apart.next.cell == points[after].at.cell))
+    {
+        float moved = (p.at.p - apart.at.p).length();
+        if (after >= 0)
+            moved = std::max(moved, (points[after].at.p - apart.next.p).length());
+        if (moved + (near.travelled - apart.travelled) < apart.by)
+            return;
+    }
+    apart.by = 0.0f;
     const size_t n = near.corners.size();
     const float reach = p.radius + shapeBodies[shape].radius;
     std::vector<Vec2> to(n);
     std::vector<Turn> turns(n);
-    for (size_t c = 0; c < n; c++)
-        to[c] = towards(p.at, near.corners[c].at, turns[c]);
-    if (cordNext[particle] >= 0 && meetsShape(shape, points[cordNext[particle]]))
-        if (collideShapeLink(shape, particle, cordNext[particle], to, turns))
-            for (size_t c = 0; c < n; c++) // (moved)
-                to[c] = towards(p.at, placedShape(shape).corners[c].at, turns[c]);
+    // (Corners one after another are mostly in one chart: its link once.)
+    ChartLink link;
+    bool fixed = true; // (every corner carried over by a turn and a shift)
+    auto look = [&]
+    {
+        for (size_t c = 0; c < n; c++)
+        {
+            to[c] = towards(p.at, near.corners[c].at, turns[c], link);
+            fixed = fixed && (link.kind != ChartLink::Far || link.to != near.corners[c].at.cell);
+        }
+    };
+    look();
+    bool linked = false; // (its link pushed)
+    if (after >= 0 && meetsShape(shape, points[after]))
+        if (collideShapeLink(shape, particle, after, to, turns))
+        {
+            linked = true;
+            placedShape(shape);
+            link = {};
+            look();
+        }
     float best = -INFINITY, bestS = 0.0f;
     int bestC = -1, bestNext = -1;
     bool inside = false;
@@ -821,6 +891,24 @@ void ParticleWorld::collideShapeParticle(int shape, int particle)
                 bestAway = away;
             }
         }
+    if (!inside && best < -ROUNDING && !linked && fixed)
+    {
+        float clear = -best;
+        if (after >= 0)
+        {
+            Turn turn;
+            ChartLink on;
+            const Vec2 way = towards(p.at, points[after].at, turn, on);
+            const float lengthSq = way.lengthSq();
+            float nearest = INFINITY;
+            for (const Vec2 c : to)
+                nearest = std::min(nearest, (c - way * (lengthSq > 1e-12f ? std::clamp(c.dot(way) / lengthSq, 0.0f, 1.0f) : 0.0f)).lengthSq());
+            clear = on.kind == ChartLink::Far ? 0.0f
+                                              : std::min(clear, std::sqrt(nearest) - std::max(p.radius, points[after].radius) - shapeBodies[shape].radius);
+        }
+        if (clear > ROUNDING)
+            apart = {clear - ROUNDING, near.travelled, near.hops, p.at, after >= 0 ? points[after].at : p.at};
+    }
     if (bestC < 0 || (!inside && best <= 0.0f))
         return;
     const float distance = bestAway.length();
@@ -916,24 +1004,46 @@ bool ParticleWorld::collideShapeLink(int shape, int ia, int ib, const std::vecto
 // collideShapeShape — each one's corners against the other's outline, as a
 // particle against it (collideShapeParticle), the corner's shape pushed by
 // its weight at the corner, the other's at its side's nearest point; both
-// placed again before each corner.
+// placed again before each corner. A corner clear of the other's outline is let
+// be until the two have travelled as far as that (apart), as a particle is.
 // ---------------------------------------------------------------------------
-void ParticleWorld::collideShapeShape(int a, int b)
+void ParticleWorld::collideShapeShape(int a, int b, ShapesApart &apart)
 {
     const float reach = shapeBodies[a].radius + shapeBodies[b].radius;
+    const size_t both = placedShape(a).corners.size() + placedShape(b).corners.size();
+    auto known = [&] { return apart.hops == shapeNear[a].hops + shapeNear[b].hops && apart.until.size() == both; };
+    auto travelled = [&] { return shapeNear[a].travelled + shapeNear[b].travelled; };
+    if (known() && travelled() < apart.least)
+        return;
+    size_t own = 0; // (the corner's place in apart)
+    std::vector<Vec2> to;
+    std::vector<Turn> turns;
     for (int round = 0; round < 2; round++)
     {
         const int x = round == 0 ? a : b, y = round == 0 ? b : a;
         const size_t corners = placedShape(x).corners.size();
-        for (size_t k = 0; k < corners; k++)
+        for (size_t k = 0; k < corners; k++, own++)
         {
             const ShapePoint point = placedShape(x).corners[k];
             const ShapeNear &other = placedShape(y);
+            if (!known())
+            {
+                apart.hops = shapeNear[a].hops + shapeNear[b].hops;
+                apart.until.assign(both, -1.0f);
+            }
+            if (travelled() < apart.until[own])
+                continue;
             const size_t n = other.corners.size();
-            std::vector<Vec2> to(n);
-    std::vector<Turn> turns(n);
+            to.resize(n);
+            turns.resize(n);
+            ChartLink link;
+            bool fixed = true;
             for (size_t c = 0; c < n; c++)
-                to[c] = towards(point.at, other.corners[c].at, turns[c]);
+            {
+                to[c] = towards(point.at, other.corners[c].at, turns[c], link);
+                fixed = fixed && (link.kind != ChartLink::Far || link.to != other.corners[c].at.cell);
+            }
+            float nearest = -INFINITY; // (the most any side overlaps it, or misses it by least)
             float best = 0.0f, bestS = 0.0f;
             int bestC = -1, bestNext = -1;
             Vec2 bestAway = {0.0f, 0.0f};
@@ -946,6 +1056,7 @@ void ParticleWorld::collideShapeShape(int a, int b)
                     const float s = lengthSq > 1e-12f ? std::clamp(-A.dot(side) / lengthSq, 0.0f, 1.0f) : 0.0f;
                     const Vec2 away = (A + side * s) * -1.0f;
                     const float overlap = reach - away.length();
+                    nearest = std::max(nearest, overlap);
                     if (overlap > best)
                     {
                         best = overlap;
@@ -955,6 +1066,7 @@ void ParticleWorld::collideShapeShape(int a, int b)
                         bestAway = away;
                     }
                 }
+            apart.until[own] = fixed && nearest < -ROUNDING ? travelled() - nearest - ROUNDING : -1.0f;
             if (bestC < 0)
                 continue;
             const float distance = bestAway.length();
@@ -978,6 +1090,7 @@ void ParticleWorld::collideShapeShape(int a, int b)
             }
         }
     }
+    apart.least = known() ? *std::min_element(apart.until.begin(), apart.until.end()) : -1.0f;
 }
 
 } // namespace mobius

@@ -227,6 +227,21 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`):
   most (each corner seen from there, the sides straight in its chart).
   Candidates: the shapes against every particle and shape by their 3D
   distance within reach, once a step.
+- **What is clear of an outline is let be until it can have come there.**
+  A meeting measures every corner of the outline, and the reach of a rock
+  the size of a creature's surroundings takes in all of the creature: beside
+  one of Displaced's, 86 corners by a hundred particles, 32 times a step,
+  half to two thirds of the step. So a particle found outside and clear of
+  every side (and its cord's link of every corner), or a shape's corner clear
+  of the other's sides, is not measured again in the step until it and the
+  outline have moved, together, as far as it was clear (`ParticleApart`,
+  `ShapesApart`; how far a shape's corners went: `ShapeNear::travelled`). It is
+  exact: between two cells' charts a point is carried by one turn and shift,
+  so while nobody changes cells (`hops`) every side comes nearer by no more
+  than that, and nothing comes inside without crossing one. Where the way
+  between two cells is only a guess (`ChartLink::Far`) all is measured, as
+  before. There 10.3 to 2.5 ms for each 1/60 s; nothing else changed: the
+  timelines of tools/compare.sh the same, and Displaced's swims to the last bit.
 - **A shape keeps to its side of the walls.** Its sides are only as thick as
   its radius: hauled further than that in a substep, a wall's corner was
   inside the outline, the contacts pushed it no way or further in, and the
@@ -310,7 +325,9 @@ square, a hexagon, a triangle).
   shape's** corners likewise, through the push at a point (as at a wall),
   and each side at its deepest point in the solid: the side a chord
   between its corners in 3D, the distance along it having one least (a
-  solid is convex), found by thirds.
+  solid is convex), found by thirds. A side that cannot reach it is not
+  searched: along the side the distance falls no faster than one goes, so it
+  is nowhere less than half of its two ends' less the side's length.
 - Candidates once a step by 3D distance (the solid's extent, its travel
   and the thing's reach), as the shapes'. No solid, no cost: every other
   scene's timeline the same to the bit.

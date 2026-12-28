@@ -18,6 +18,8 @@ static constexpr float LEAST_SLOPE = 0.05f;
 // The steps of the search for a side's deepest point in a solid (each a
 // third of what is left off: 0.67²⁴, a ten-thousandth of the side).
 static constexpr int SIDE_STEPS = 24;
+// What rounding may make of a distance in 3D, far from the space's middle (units).
+static constexpr float SURE = 0.1f;
 
 // ---------------------------------------------------------------------------
 // Solid::distance, velocityAt, extent — see the header. A rounded box's
@@ -218,7 +220,11 @@ void ParticleWorld::collideSolids()
 // its deepest point in the solid, the side a straight chord between its
 // corners in 3D (a solid is convex, so its distance along a line has one
 // least: found by thirds), seen from its first corner's chart. The corners
-// placed again after each push.
+// placed again after each push. A side that cannot reach the solid is not
+// searched: going along it the distance falls no faster than one goes, so it is
+// nowhere less than half of what its two ends' come to less its length (each
+// solid near a creature's head, touching or not, had all its sides searched, 48
+// distances each: a third of the step beside six of Displaced's eggs).
 // ---------------------------------------------------------------------------
 void ParticleWorld::collideSolidShape(int solid, int shape)
 {
@@ -260,6 +266,8 @@ void ParticleWorld::collideSolidShape(int solid, int shape)
             const ShapePoint a = placedShape(shape).corners[c], b = placedShape(shape).corners[next];
             const glm::vec3 A = space.position(a.at), B = space.position(b.at);
             glm::vec3 way;
+            if (0.5f * (s.distance(A, way) + s.distance(B, way) - glm::length(B - A)) > radius + SURE)
+                continue;
             float lo = 0.0f, hi = 1.0f;
             for (int step = 0; step < SIDE_STEPS; step++)
             {

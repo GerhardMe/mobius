@@ -648,6 +648,12 @@ private:
         bool slept = false;
         SpacePoint sleptAt;
         Vec2 sleptAxis = {1.0f, 0.0f};
+        // How far its corners have gone since the step began, in their own
+        // charts, at the most (added up move by move: movedOn), and how often
+        // one of them came into another chart.
+        float travelled = 0.0f;
+        int hops = 0;
+        void movedOn(const SpacePoint &from, const SpacePoint &to, float &farthest);
     };
     // A shape's part of the above, but for its reach: its corners placed, and
     // the walls near them (left as they are while it sleeps).
@@ -673,6 +679,31 @@ private:
     bool undisturbed(int shape) const;
     std::vector<ShapeNear> shapeNear;
     std::vector<std::pair<int, int>> shapeParticles, shapePairs;
+    // How far from touching those were when last measured in this step, so
+    // that what cannot have come that far since is not measured again
+    // (collideShapeParticle, collideShapeShape): one for each of
+    // shapeParticles and shapePairs. Between two charts a point is carried by
+    // a fixed turn and shift, so as long as nobody changes charts (hops) a
+    // distance falls by no more than the two have moved. Forgotten as a step
+    // begins, and when a body breaks (forgetApart).
+    struct ParticleApart
+    {
+        float by = 0.0f; // so much farther than touching; 0: not known
+        float travelled = 0.0f;
+        int hops = 0;        // (its shape's, then)
+        SpacePoint at, next; // where the particle was, and the next along its cord
+    };
+    struct ShapesApart
+    {
+        int hops = -1;            // the two's together, then; -1: nothing known
+        std::vector<float> until; // per corner, the first's then the second's: clear until the two have travelled so far
+        float least = 0.0f;       // the least of those
+    };
+    std::vector<ParticleApart> particlesApart;
+    std::vector<ShapesApart> shapesApart;
+    void forgetApart();
+    // What the sums of many small moves and turns may be off by (units).
+    static constexpr float ROUNDING = 0.02f;
     std::vector<NearWall> wallScratch;
     std::vector<Shape> shapeBodies;
 
@@ -923,9 +954,9 @@ private:
     // against their outlines.
     void collideShapes();
     void collideShapeWalls(int shape);
-    void collideShapeParticle(int shape, int particle);
+    void collideShapeParticle(int shape, int particle, ParticleApart &apart);
     bool collideShapeLink(int shape, int a, int b, const std::vector<Vec2> &to, const std::vector<Turn> &turns);
-    void collideShapeShape(int a, int b);
+    void collideShapeShape(int a, int b, ShapesApart &apart);
     // Whether a shape meets a particle, or another shape (the filters as
     // meet's).
     bool meetsShape(int shape, const Particle &p) const;

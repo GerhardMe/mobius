@@ -353,6 +353,7 @@ void ParticleWorld::step(float dt)
             gatherSolids(h * static_cast<float>(substeps));
         findSleepers(h * static_cast<float>(substeps));
         markStacked();
+        forgetApart();
         for (int i = 0; i < substeps; i++)
             substep(h, h * static_cast<float>((steps - s) * substeps - i - 1));
     }
@@ -773,7 +774,10 @@ void ParticleWorld::substep(float h, float ahead)
         moveSolids(h);
     solveAll(h);
     if (anyBroken.load(std::memory_order_relaxed))
+    {
         breakApart();
+        forgetApart(); // (who meets whom may have changed)
+    }
     tightenCords();
 
     touches.clear();
