@@ -524,9 +524,11 @@ void ParticleWorld::stepAlone(const std::vector<int> &bodies, float dt)
 // is compared with the 27 cubes round it, not every particle (at 21,119
 // particles the n² search took most of a frame's two seconds). The cubes
 // are hashed into buckets (twice as many as particles), the particles
-// sorted into them by counting (each bucket in index order); each
-// particle's candidates are sorted, so the pairs come out in the order the
-// n² search made them (i, then j rising), and the contacts are solved in
+// sorted into them by counting (each bucket in index order). Of those in the
+// cubes first the near ones are taken, then those that meet (a search through
+// lists: a creature's limbs drawn together have four times as many candidates
+// as pairs); each particle's are sorted, so the pairs come out in the order
+// the n² search made them (i, then j rising), and the contacts are solved in
 // the same order: the same results to the bit.
 // ---------------------------------------------------------------------------
 void ParticleWorld::gatherNearby(float stepTime)
@@ -614,7 +616,8 @@ void ParticleWorld::gatherNearby(float stepTime)
     size_t buckets = 1;
     while (buckets < 2 * n)
         buckets *= 2;
-    std::vector<glm::vec3> where(n);
+    std::vector<glm::vec3> &where = foundAt;
+    where.resize(n);
     std::vector<glm::ivec3> cubeOf(n);
     std::vector<uint32_t> start(buckets + 1, 0), sorted(n);
     auto bucket = [&](glm::ivec3 c)
@@ -636,11 +639,10 @@ void ParticleWorld::gatherNearby(float stepTime)
         for (size_t i = 0; i < n; i++)
             sorted[fill[bucket(cubeOf[i])]++] = static_cast<uint32_t>(i);
     }
-    std::vector<uint32_t> candidates;
     for (size_t i = 0; i < n; i++)
     {
         const Particle &a = points[i];
-        candidates.clear();
+        const size_t first = pairs.size();
         for (int dx = -1; dx <= 1; dx++)
             for (int dy = -1; dy <= 1; dy++)
                 for (int dz = -1; dz <= 1; dz++)
@@ -648,21 +650,21 @@ void ParticleWorld::gatherNearby(float stepTime)
                     const glm::ivec3 c = cubeOf[i] + glm::ivec3(dx, dy, dz);
                     const uint32_t b = bucket(c);
                     for (uint32_t k = start[b]; k < start[b + 1]; k++)
-                        if (sorted[k] > i && cubeOf[sorted[k]] == c)
-                            candidates.push_back(sorted[k]);
+                    {
+                        const uint32_t j = sorted[k];
+                        if (j <= i || cubeOf[j] != c)
+                            continue;
+                        const Particle &o = points[j];
+                        const float reach = a.radius + o.radius + 2.0f * margin;
+                        const glm::vec3 d = where[j] - where[i];
+                        const float apart = d.x * d.x + d.y * d.y + d.z * d.z;
+                        if (apart < reach * reach && a.inverseMass + o.inverseMass > 0.0f &&
+                            meet(static_cast<int>(i), static_cast<int>(j)))
+                            pairs.push_back({static_cast<int>(i), static_cast<int>(j),
+                                             std::sqrt(apart) - SLACK * (a.radius + o.radius) - SURE});
+                    }
                 }
-        std::sort(candidates.begin(), candidates.end());
-        for (const uint32_t j : candidates)
-        {
-            const Particle &b = points[j];
-            if (a.inverseMass + b.inverseMass <= 0.0f || !meet(static_cast<int>(i), static_cast<int>(j)))
-                continue;
-            const float reach = a.radius + b.radius + 2.0f * margin;
-            const glm::vec3 d = where[j] - where[i];
-            if (d.x * d.x + d.y * d.y + d.z * d.z < reach * reach)
-                pairs.push_back({static_cast<int>(i), static_cast<int>(j)});
-
-        }
+        std::sort(pairs.begin() + static_cast<long>(first), pairs.end(), [](const Pair &x, const Pair &y) { return x.j < y.j; });
     }
 }
 
@@ -905,8 +907,8 @@ void ParticleWorld::findSleepers(float h)
     for (bool changed = true; changed;)
     {
         changed = false;
-        for (const auto &[i, j] : pairs)
-            changed = wake(i, j) || changed;
+        for (const Pair &p : pairs)
+            changed = wake(p.i, p.j) || changed;
         for (const auto &[k, i] : shapeParticles)
             changed = wakeShape(k, i) || changed;
         for (const auto &[a, b] : shapePairs)
@@ -929,8 +931,8 @@ void ParticleWorld::findSleepers(float h)
     if (!anyAsleep)
         return;
     pairs.erase(std::remove_if(pairs.begin(), pairs.end(),
-                               [&](const std::pair<int, int> &p)
-                               { return sleeping(points[p.first].body) || sleeping(points[p.second].body); }),
+                               [&](const Pair &p)
+                               { return sleeping(points[p.i].body) || sleeping(points[p.j].body); }),
                 pairs.end());
     shapeParticles.erase(std::remove_if(shapeParticles.begin(), shapeParticles.end(),
                                         [&](const std::pair<int, int> &p) {
@@ -1740,22 +1742,48 @@ void ParticleWorld::keepCords()
 // laid (round a saddle's corner), it is, by up to 0.65% in the scenes
 // (break.json; with a thousandth of slack the skip changed its timeline).
 // The far pairs, the costly ones, are passed over all the same.
+//
+// Pairs are found as far off as the fastest point of all may come in a step,
+// so a creature that swings its limbs has thousands for each contact. One that
+// cannot have come within that twentieth since they were found is not measured:
+// its spare then is more than the two are now from where they were. That is
+// read off where they are, not added up as they go, so whatever moved them
+// (their speed, the constraints, a tightened cord, a grip, a wall) is in it; and
+// it is straight through 3D, so it holds in whatever cells they are.
 // ---------------------------------------------------------------------------
 void ParticleWorld::collideParticles()
 {
-    for (const auto &[i, j] : pairs)
+    if (pairs.empty())
+        return;
+    auto look = [&](int i) { strayed[i] = glm::length(space.position(points[i].at) - foundAt[i]); };
+    strayed.resize(points.size());
+    for (size_t i = 0; i < points.size(); i++)
+        look(static_cast<int>(i));
+    // (Few substeps have a link stretched so far that it is asked for itself.)
+    const bool gaping = !cords.empty() && std::any_of(gape.begin(), gape.end(), [](float g) { return g > GAPING; });
+    auto linkBy = [&](int link, int particle)
     {
-        if (!cords.empty() && gape[i] > GAPING)
-            collideLinkParticle(i, j);
-        if (!cords.empty() && gape[j] > GAPING)
-            collideLinkParticle(j, i);
+        collideLinkParticle(link, particle);
+        look(link);
+        look(particle);
+        if (cordNext[link] >= 0)
+            look(cordNext[link]);
+    };
+    for (const auto &[i, j, spare] : pairs)
+    {
+        if (gaping && gape[i] > GAPING)
+            linkBy(i, j);
+        if (gaping && gape[j] > GAPING)
+            linkBy(j, i);
+        if (strayed[i] + strayed[j] < spare)
+            continue;
         Particle &a = points[i], &b = points[j];
         const float reach = a.radius + b.radius;
         const float wa = a.inverseMass, wb = b.inverseMass;
         if (!space.flat && a.at.cell != b.at.cell)
         {
             const glm::vec3 d = space.position(b.at) - space.position(a.at);
-            const float slack = 1.05f * reach;
+            const float slack = SLACK * reach;
             if (d.x * d.x + d.y * d.y + d.z * d.z >= slack * slack)
                 continue;
         }
@@ -1770,6 +1798,8 @@ void ParticleWorld::collideParticles()
         const Vec2 nB = turnBy(nA, turn, same);
         place(a, nA * (-wa * overlap));
         place(b, nB * (wb * overlap));
+        look(i);
+        look(j);
         // The speed at which they still close: taken off, shared by their
         // masses (inelastic; momentum kept).
         const float closing = (a.velocity.dot(nA) - b.velocity.dot(nB));

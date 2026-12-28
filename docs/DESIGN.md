@@ -184,7 +184,26 @@ by constraints, solved by **XPBD** (extended position-based dynamics).
 - **Finding pairs:** once a step (`gatherNearby`), through a grid of cubes
   as wide as the farthest reach, each particle against the 27 cubes round
   it, in the order of a search of every pair, so contacts are solved in the
-  same order as that search would.
+  same order as that search would. How far off a candidate is is asked first,
+  who meets whom after: the near ones that meet are a quarter of them in a
+  creature whose limbs hang about it.
+- **A pair that cannot have met is not measured.** How far off pairs are looked
+  for goes by the fastest point of all, so a creature of 168 particles that
+  swings its limbs has some 3,300 pairs for one contact in every four substeps
+  (Displaced, a swim of 30 s in its caves). Each keeps by how much the two were
+  clear of touching when found (`Pair::spare`, straight through 3D), and is
+  passed over as long as the two together are no farther than that from where
+  they were then. Exact: a straight distance falls by no more than its two ends
+  go, whatever moved them and through whatever cells, for where they are is
+  read anew each time (the constraints' pushes, the cords', a grip's, a wall's
+  are all in it), and what is over a twentieth past touching was passed over
+  before too, or is farther apart than touching in one cell.
+- **Counted and not built: the walls.** In that swim the creature is beside walls
+  some 6% of the time; then a substep has about 400 tests of a particle by a
+  wall, 1,600 of a link by a wall's corner and 1,600 of a link or a particle
+  crossing one, guessed at a tenth of the step. Each wall's distance kept from the
+  first look in the step would leave out 95 to 99.9% of them (tried beside the
+  full answers, none wrongly). It is the least gain for the most code.
 - **Position and speed apart.** A contact moves the particles apart without
   changing their speed (`place`); speed is a pass of its own: two particles
   still closing have that speed taken off, shared by their masses

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <new>
 #include <unordered_map>
 
 namespace mobius
@@ -372,10 +373,13 @@ void SurfaceParticleSpace::wallsNear(SpacePoint p, float reach, std::vector<Near
         Turn turn;
         Vec2 shift;
     };
+    // (Room for them, each made as it is reached: mostly two or three are, and
+    // to make them all took longer than the looking.)
     static constexpr int MOST = 256; // triangles looked at, at most
-    Unfolded queue[MOST];
+    alignas(Unfolded) unsigned char room[MOST * sizeof(Unfolded)];
+    Unfolded *queue = reinterpret_cast<Unfolded *>(room);
     int head = 0, tail = 0;
-    queue[tail++] = {p.cell, Turn{}, {0.0f, 0.0f}};
+    new (&queue[tail++]) Unfolded{p.cell, Turn{}, {0.0f, 0.0f}};
     auto seen = [&](int t)
     {
         for (int i = 0; i < tail; i++)
@@ -439,7 +443,7 @@ void SurfaceParticleSpace::wallsNear(SpacePoint p, float reach, std::vector<Near
             // The neighbour's chart into this one's (the side's shift taken
             // off, its turn undone), then into p's.
             const Turn back = chart.turn(k).inverse();
-            queue[tail++] = {n, u.turn.after(back), place(back.apply(chart.shift[k] * -1.0f))};
+            new (&queue[tail++]) Unfolded{n, u.turn.after(back), place(back.apply(chart.shift[k] * -1.0f))};
         }
     }
 }

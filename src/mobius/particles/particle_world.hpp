@@ -615,7 +615,19 @@ private:
         std::vector<NearWall> walls;
     };
     std::vector<Nearby> nearby;
-    std::vector<std::pair<int, int>> pairs;
+    // spare: so much farther apart than touching were the two when found, on
+    // the straight way between them in 3D (less than 0: they may touch as they
+    // are). As long as they have not come away from where they were then
+    // (foundAt) by as much, the two together, they need no measuring
+    // (collideParticles).
+    struct Pair
+    {
+        int i, j;
+        float spare;
+    };
+    std::vector<Pair> pairs;
+    std::vector<glm::vec3> foundAt;
+    std::vector<float> strayed; // how far each is from there now
     float margin = 0.0f; // how far the walls and pairs reach beyond touching
     // Found with them, for the shapes: per shape its corners placed (again
     // whenever it has moved since: placed), per corner the walls within its
@@ -704,6 +716,11 @@ private:
     void forgetApart();
     // What the sums of many small moves and turns may be off by (units).
     static constexpr float ROUNDING = 0.02f;
+    // What rounding may make of a distance in 3D, far from the space's middle (units).
+    static constexpr float SURE = 0.1f;
+    // Two particles in two cells this many of their reaches apart in 3D are
+    // passed over (see collideParticles).
+    static constexpr float SLACK = 1.05f;
     std::vector<NearWall> wallScratch;
     std::vector<Shape> shapeBodies;
 

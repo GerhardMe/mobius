@@ -18,8 +18,6 @@ static constexpr float LEAST_SLOPE = 0.05f;
 // The steps of the search for a side's deepest point in a solid (each a
 // third of what is left off: 0.67²⁴, a ten-thousandth of the side).
 static constexpr int SIDE_STEPS = 24;
-// What rounding may make of a distance in 3D, far from the space's middle (units).
-static constexpr float SURE = 0.1f;
 
 // ---------------------------------------------------------------------------
 // Solid::distance, velocityAt, extent — see the header. A rounded box's
