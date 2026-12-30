@@ -338,6 +338,7 @@ int ParticleWorld::addSpring(const Spring &s)
 // ---------------------------------------------------------------------------
 void ParticleWorld::step(float dt)
 {
+    contactsTold.clear();
     dt = std::min(dt, MAX_FRAME);
     if (dt <= 0.0f)
         return;

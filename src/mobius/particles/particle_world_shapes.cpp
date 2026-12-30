@@ -371,6 +371,26 @@ void ParticleWorld::impulseAt(const Hold &h, Vec2 n, float impulse)
 }
 
 // ---------------------------------------------------------------------------
+// tell — see the header. (The two last told of are mostly these two again: their
+// next corner, their next substep. Few touch at once, so a search does.)
+// ---------------------------------------------------------------------------
+void ParticleWorld::tell(int a, int b, int particle, SpacePoint at, float impulse, float closing, float parting,
+                         float slide)
+{
+    auto c = std::find_if(contactsTold.rbegin(), contactsTold.rend(),
+                          [&](const Contact &k) { return k.a == a && k.b == b && k.particle == particle; });
+    if (c == contactsTold.rend())
+    {
+        contactsTold.push_back({a, b, particle, at});
+        c = contactsTold.rbegin();
+    }
+    c->at = at;
+    c->impulse += impulse;
+    c->taken += 0.5f * impulse * (closing - parting);
+    c->rubbed += impulse * std::fabs(slide);
+}
+
+// ---------------------------------------------------------------------------
 // constraintPoint, shiftAt — see the header.
 // ---------------------------------------------------------------------------
 ParticleWorld::ShapePoint ParticleWorld::constraintPoint(Constraint &c) const
@@ -580,6 +600,8 @@ void ParticleWorld::collideShapeWalls(int shape)
             const float now = velocityAt(hold).dot(normal);
             const float wanted = before < -SLOW ? -restitution * before : std::max(now, 0.0f);
             impulseAt(hold, normal, (wanted - now) / w);
+            if (now < 0.0f)
+                tell(shape, -1, -1, point.at, (wanted - now) / w, -now, wanted, velocityAt(hold).dot(perp(normal)));
             // Friction: the slide along the wall slowed by at most what
             // the push gives it.
             const Vec2 along = perp(normal);
@@ -633,7 +655,10 @@ void ParticleWorld::collideShapeWalls(int shape)
                 shapeNear[shape].pressed.push_back(turnBack(normal, hold.turn, false));
                 pushAt(hold, normal, (radius - distance) / w);
                 if (into < 0.0f)
+                {
                     impulseAt(hold, normal, -into / w);
+                    tell(shape, -1, -1, a.at, -into / w, -into, 0.0f, velocityAt(hold).dot(perp(normal)));
+                }
                 break; // moved: its other corners next substep
             }
         }
@@ -933,6 +958,7 @@ void ParticleWorld::collideShapeParticle(int shape, int particle, ParticleApart 
         const float impulse = closing / w;
         p.velocity = p.velocity + normal * (wp * impulse);
         impulseAt(hold, normal * -1.0f, impulse);
+        tell(shape, -1, particle, p.at, impulse, closing, 0.0f, (velocityAt(hold) - p.velocity).dot(perp(normal)));
     }
 }
 
@@ -993,6 +1019,7 @@ bool ParticleWorld::collideShapeLink(int shape, int ia, int ib, const std::vecto
         a.velocity = a.velocity + normal * (closing * wa);
         b.velocity = b.velocity + normalB * (closing * wb);
         impulseAt(hold, normal * -1.0f, closing);
+        tell(shape, -1, s < 0.5f ? ia : ib, a.at, closing, closing * w, 0.0f, (velocityAt(hold) - a.velocity).dot(perp(normal)));
     }
     place(a, normal * (lambda * wa));
     place(b, normalB * (lambda * wb));
@@ -1087,6 +1114,7 @@ void ParticleWorld::collideShapeShape(int a, int b, ShapesApart &apart)
             {
                 impulseAt(mine, normal, closing / w);
                 impulseAt(theirs, normal * -1.0f, closing / w);
+                tell(a, b, -1, point.at, closing / w, closing, 0.0f, (velocityAt(theirs) - velocityAt(mine)).dot(perp(normal)));
             }
         }
     }

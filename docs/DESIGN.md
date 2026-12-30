@@ -246,6 +246,13 @@ Rigid bodies that are not particles (`ParticleWorld::Shape`):
   most (each corner seen from there, the sides straight in its chart).
   Candidates: the shapes against every particle and shape by their 3D
   distance within reach, once a step.
+- **What touched is told** (`contacts`): after each step, once for each two
+  that met (a shape and another, a particle or a wall), where, the impulses
+  between them summed, the energy those took and how hard they pressed times
+  how fast they slid. The solver has all of it in hand as it takes the speed
+  off; a host cannot tell it from the bodies' motion alone (what is squeezed
+  between two moves with neither). For sound and for blows felt. It changes
+  nothing: the timelines of tools/compare.sh are the same.
 - **What is clear of an outline is let be until it can have come there.**
   A meeting measures every corner of the outline, and the reach of a rock
   the size of a creature's surroundings takes in all of the creature: beside

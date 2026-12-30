@@ -363,6 +363,22 @@ public:
     // Advances the world by dt seconds.
     void step(float dt);
 
+    // What the last step's contacts of shapes came to, once for each two that
+    // touched, for a host to hear or feel them by: a shape and another (b), or
+    // a particle (which), or a wall (neither); where they last did; the
+    // impulses between them (mass × units / s), summed; the energy those took
+    // (mass × units² / s²: what they closed with less what they part with);
+    // and each impulse times how fast they slid on each other then, summed (so
+    // over the step's time how hard they press times how fast they slide, the
+    // most that rubbing can take). Empty after a step of no time.
+    struct Contact
+    {
+        int a, b = -1, particle = -1;
+        SpacePoint at;
+        float impulse = 0.0f, taken = 0.0f, rubbed = 0.0f;
+    };
+    const std::vector<Contact> &contacts() const { return contactsTold; }
+
     // Particles' velocity and inverse mass set outright, each to its own
     // (Motion).
     struct Motion
@@ -960,6 +976,10 @@ private:
     Vec2 velocityAt(const Hold &h) const;
     void pushAt(const Hold &h, Vec2 n, float lambda);
     void impulseAt(const Hold &h, Vec2 n, float impulse);
+    // A contact told of (contacts): pushed apart at that point by an impulse,
+    // that closed at such a speed, part at such and slide at such.
+    void tell(int a, int b, int particle, SpacePoint at, float impulse, float closing, float parting, float slide);
+    std::vector<Contact> contactsTold;
     // A shape's point placed for a shape kind (from where it lay last),
     // and a correction there: the point moved by its weight × lambda along
     // n (its chart), the shape's velocity and spin changed by it over the
